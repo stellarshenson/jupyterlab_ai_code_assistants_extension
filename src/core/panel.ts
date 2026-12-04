@@ -2385,7 +2385,7 @@ export class AssistantSessionsPanel extends Widget {
     // A `title` alone is not announced by most screen readers, so the same
     // words go on an aria-label.
     if (this._descriptor.hasRemoteControl && session.remote_control) {
-      dot.className = 'jp-AiAssistantsPanel-dot';
+      dot.className = 'jp-AiAssistantsPanel-dot jp-AiAssistantsPanel-dotRemote';
       statusDotIcon.element({ container: dot });
       dot.title = this._trans.__('Remote control session is active');
       dot.setAttribute('aria-label', dot.title);

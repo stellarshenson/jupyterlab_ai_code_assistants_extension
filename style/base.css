@@ -488,6 +488,35 @@ body[data-jp-theme-light='true'] .jp-AiAssistantsPanel-dotHalo {
   fill: var(--md-green-200);
 }
 
+/* Remote control is a state in the brand colour; the live-process dot stays
+   the green light. Body-scoped and after the rules above, so a tie on
+   specificity goes to the remote dot on both theme families. Dark keeps
+   --jp-brand-color2, the brighter brand colour ordered there: 7.27:1 on the
+   stock dark row, 5.36:1 on Steel Dark. On light --jp-brand-color2 renders
+   2.21:1 on the stock white row and 2.23:1 (1.89:1 on layout2) on Steel
+   Light, below the 3:1 this dot needs as the only graphic for the state, so
+   light takes --jp-brand-color1: 4.60:1 on stock Light and 3.60:1 (3.05:1
+   on layout2) on Steel Light. A halo or glow on light was ruled out by the
+   owner, and one --jp-brand-color1 for both themes would drop the brighter
+   brand colour ordered for dark (ACC-COLO-266-REMOTE-DOT). */
+body .jp-AiAssistantsPanel-dot.jp-AiAssistantsPanel-dotRemote {
+  filter: none;
+}
+
+body .jp-AiAssistantsPanel-dotRemote .jp-AiAssistantsPanel-dotHalo {
+  display: none;
+}
+
+body .jp-AiAssistantsPanel-dotRemote .jp-AiAssistantsPanel-dotGlyph {
+  fill: var(--jp-brand-color2);
+}
+
+body[data-jp-theme-light='true']
+  .jp-AiAssistantsPanel-dotRemote
+  .jp-AiAssistantsPanel-dotGlyph {
+  fill: var(--jp-brand-color1);
+}
+
 .jp-AiAssistantsPanel-dotPlaceholder {
   background-color: transparent;
 }

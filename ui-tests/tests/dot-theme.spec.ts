@@ -1,21 +1,21 @@
+import * as childProcess from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
 import { expect, test } from '@jupyterlab/galata';
 
 import { openPanelTab, panelId, waitForApplication } from './shared';
 
 /**
- * The live status dot renders differently on a light theme than on a dark one,
- * and the difference is carried entirely by the stylesheet: JupyterLab stamps
- * the theme's own `isLight` onto the body, and `style/base.css` branches on it
- * (DEF-PANE-185). Nothing in TypeScript knows which theme is on, so this is
- * the tier that can catch the branch being lost.
- *
- * A dark theme must keep exactly what the extension shipped before the branch
- * existed - the green fill glowing in its own colour - because the change that
- * gave both themes one dark-contoured dot was rejected on sight. A light theme
- * must instead carry the bright green fill and a pale green ring, since the
- * dot's own green separates nothing from it and a white ring reads as a
- * bright blob on the mid-grey rows the light themes in use draw
- * (DEF-PANE-201).
+ * A session under remote control shows a brand-coloured dot, with no halo and
+ * no glow, on both theme families: --jp-brand-color2 on dark, and
+ * --jp-brand-color1 on light, where brand2 falls below the 3:1 the dot needs;
+ * the live-process dot keeps its green fill and halo. The difference is
+ * carried entirely by the stylesheet: the panel adds
+ * `jp-AiAssistantsPanel-dotRemote` to the dot for the remote-control branch
+ * only, and `style/base.css` repaints that class on both the dark and the
+ * light rules (ACC-COLO-266-REMOTE-DOT).
  *
  * The dot is real, not a probe element. It is drawn for the seeded "branchy"
  * project, whose fixture carries a remote-control record - a live pid and a
@@ -23,18 +23,38 @@ import { openPanelTab, panelId, waitForApplication } from './shared';
  * launched session cannot stand in for it: the suite's assistants are shell
  * stubs, and the record that marks a session remote-controlled is Claude's own
  * to write.
+ *
+ * The live-dot guard strips the remote class in the page and reads the same
+ * element again: the green fill and the glow must come back unchanged, which
+ * proves the remote overrides did not leak into the live-process styling and
+ * that this spec can tell the two states apart.
  */
 test.use({ autoGoto: false, waitForApplication });
 
 const PANEL = `#${panelId('claude')}`;
 const DOT = '.jp-AiAssistantsPanel-dot';
+const REMOTE = 'jp-AiAssistantsPanel-dotRemote';
 
-/** md-green-500, the one green both themes put in the circle. */
+/** The wide project seeded by `jupyter_server_test_config.py`; a Claude row
+ * that is NOT under remote control, so it must keep the placeholder. */
+const WIDE_NAME =
+  'a-deliberately-very-long-project-name-that-overflows-the-sidebar';
+
+const CODEX_ROW = 'Codex branch';
+const CODEX_SESSIONS =
+  '/jupyterlab-ai-code-assistants-extension/providers/codex/sessions';
+
+/** md-blue-300, --jp-brand-color2 on both stock themes. */
+const BRAND = 'rgb(100, 181, 246)';
+/** md-blue-700, --jp-brand-color1 on stock Light; the light fill reaches 3:1. */
+const BRAND_LIGHT = 'rgb(25, 118, 210)';
+/** md-green-500, the live dot's fill on both stock themes. */
 const GREEN = 'rgb(76, 175, 80)';
-/** md-green-200, the ring a light theme draws round it. */
-const MINT = 'rgb(165, 214, 167)';
 
-test('the dot keeps its green glow on a dark theme and takes a mint ring on a light theme', async ({
+const shotPath = (name: string): string =>
+  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
+
+test('the remote-control dot is the brand colour with no halo, and the live dot keeps its green glow', async ({
   page
 }) => {
   await page.goto();
@@ -42,6 +62,9 @@ test('the dot keeps its green glow on a dark theme and takes a mint ring on a li
 
   const panel = page.locator(PANEL);
   await expect(panel).toBeVisible();
+  // The cold-load veil clears within the refresh spin floor; wait it out so
+  // the screenshots below show the settled panel rather than a dimmed one.
+  await expect(panel.locator('.jp-AiAssistantsPanel-loading')).toBeHidden();
 
   const row = panel
     .locator('.jp-AiAssistantsPanel-row', { hasText: 'branchy' })
@@ -50,14 +73,11 @@ test('the dot keeps its green glow on a dark theme and takes a mint ring on a li
   const dot = row.locator(DOT).first();
   await expect(dot).toBeVisible({ timeout: 30000 });
 
-  // A 6px light over the 8px disc that casts the halo, so the halo keeps the
-  // size it had when the light itself was 8px.
-  const size = async (selector: string): Promise<number[]> => {
-    const box = (await dot.locator(selector).boundingBox())!;
-    return [box.width, box.height];
-  };
-  expect(await size('.jp-AiAssistantsPanel-dotGlyph')).toEqual([6, 6]);
-  expect(await size('.jp-AiAssistantsPanel-dotHalo')).toEqual([8, 8]);
+  // The remote class is what separates this dot from the live-process one.
+  await expect(dot).toHaveClass(/jp-AiAssistantsPanel-dotRemote/);
+  // The halo circle is hidden, so it has no bounding box at all.
+  const halo = dot.locator('.jp-AiAssistantsPanel-dotHalo');
+  expect(await halo.boundingBox()).toBeNull();
 
   const read = async () =>
     await dot.evaluate(el => ({
@@ -68,24 +88,252 @@ test('the dot keeps its green glow on a dark theme and takes a mint ring on a li
       ).fill
     }));
 
+  // The live-dot guard: drop the remote class, read the element, then put it
+  // back so the next theme sees the remote dot again.
+  const readAsLive = async () => {
+    const live = await dot.evaluate(el => {
+      el.classList.remove('jp-AiAssistantsPanel-dotRemote');
+      return {
+        filter: getComputedStyle(el).filter,
+        fill: getComputedStyle(
+          el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
+        ).fill
+      };
+    });
+    await dot.evaluate((el, cls) => el.classList.add(cls), REMOTE);
+    return live;
+  };
+
   await page.theme.setTheme('JupyterLab Dark');
   const dark = await read();
   expect(dark.isLight).toBe('false');
-  expect(dark.fill).toBe(GREEN);
-  // One pass, in the dot's own colour - the rendering that predates the branch.
-  expect(dark.filter.match(/drop-shadow/g)).toHaveLength(1);
-  expect(dark.filter).toContain(GREEN);
+  // The brand colour is the same token on both stock themes, and there is no
+  // glow in either.
+  expect(dark.fill).toBe(BRAND);
+  expect(dark.filter).toBe('none');
+  await panel.screenshot({ path: shotPath('remote-dot-dark') });
+
+  const darkLive = await readAsLive();
+  expect(darkLive.fill).toBe(GREEN);
+  // One pass, in the dot's own colour - the live dot is untouched.
+  expect(darkLive.filter.match(/drop-shadow/g)).toHaveLength(1);
+  expect(darkLive.filter).toContain(GREEN);
 
   await page.theme.setTheme('JupyterLab Light');
   const light = await read();
   expect(light.isLight).toBe('true');
-  // The bright green, NOT the theme's own success colour, which is a step
-  // darker on every light theme and reads as a near-black mark at 8px.
-  expect(light.fill).toBe(GREEN);
-  // Three mint passes: one pass leaves the ring faint, so the count is what
-  // saturates it. Neither the fill's own green nor white, both rejected.
-  expect(light.filter.match(/drop-shadow/g)).toHaveLength(3);
-  expect(light.filter).toContain(MINT);
-  expect(light.filter).not.toContain(GREEN);
-  expect(light.filter).not.toContain('rgb(255, 255, 255)');
+  expect(light.fill).toBe(BRAND_LIGHT);
+  expect(light.filter).toBe('none');
+  await panel.screenshot({ path: shotPath('remote-dot-light') });
+
+  const lightLive = await readAsLive();
+  expect(lightLive.fill).toBe(GREEN);
+  // Three mint passes: the live dot's light-theme glow is untouched too.
+  expect(lightLive.filter.match(/drop-shadow/g)).toHaveLength(3);
+
+  // The remote state belongs to the assistant's store, not to this page: a
+  // frontend reload re-reads the same seeded record and must draw the same
+  // mark. JupyterLab Light is the stock default, so the reloaded page is on
+  // the light theme whether or not the in-run theme change was persisted.
+  await page.reload();
+  await page.locator('#jupyterlab-splash').waitFor({ state: 'detached' });
+  await page.locator('.jp-LabShell').first().waitFor({ state: 'visible' });
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-jp-theme-light',
+    'true',
+    { timeout: 30000 }
+  );
+  await openPanelTab(page, 'claude');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('.jp-AiAssistantsPanel-loading')).toBeHidden();
+  await expect(row).toBeVisible({ timeout: 15000 });
+  await expect(dot).toBeVisible({ timeout: 30000 });
+  await expect(dot).toHaveClass(/jp-AiAssistantsPanel-dotRemote/);
+
+  const reloaded = await read();
+  expect(reloaded.isLight).toBe('true');
+  expect(reloaded.fill).toBe(BRAND_LIGHT);
+  expect(reloaded.filter).toBe('none');
+  await panel.screenshot({ path: shotPath('remote-dot-reload-light') });
+});
+
+/**
+ * The remote mark belongs to the project Claude reports as remote-controlled,
+ * not to the Claude panel as a whole. The panel can draw one project in more
+ * than one section (Recent, then All), so every copy of that project's row is
+ * checked and no page-wide count is asserted; the wide project, which the
+ * fixture leaves alone, must keep the placeholder that reserves the dot's
+ * column.
+ */
+test('the remote mark is drawn on the remote project rows only', async ({
+  page
+}) => {
+  await page.goto();
+  await openPanelTab(page, 'claude');
+
+  const panel = page.locator(PANEL);
+  await expect(panel).toBeVisible();
+
+  const branchyRows = panel.locator('.jp-AiAssistantsPanel-row').filter({
+    has: page.locator('.jp-AiAssistantsPanel-nameText', {
+      hasText: /^branchy$/
+    })
+  });
+  await expect(branchyRows.first()).toBeVisible({ timeout: 15000 });
+  const branchyCount = await branchyRows.count();
+  expect(branchyCount).toBeGreaterThan(0);
+  for (let i = 0; i < branchyCount; i++) {
+    await expect(branchyRows.nth(i).locator(DOT)).toHaveClass(
+      /jp-AiAssistantsPanel-dotRemote/
+    );
+  }
+
+  const wideRow = panel
+    .locator('.jp-AiAssistantsPanel-row')
+    .filter({
+      has: page.locator('.jp-AiAssistantsPanel-nameText', {
+        hasText: new RegExp(`^${WIDE_NAME}$`)
+      })
+    })
+    .first();
+  await expect(wideRow).toBeVisible({ timeout: 15000 });
+  // The placeholder, not a dot: this project has no live process and no
+  // remote-control record, and the two states are drawn by different classes.
+  await expect(
+    wideRow.locator('.jp-AiAssistantsPanel-dotPlaceholder')
+  ).toBeVisible();
+  await expect(wideRow.locator(DOT)).toHaveCount(0);
+  await expect(wideRow.locator(`.${REMOTE}`)).toHaveCount(0);
+});
+
+/**
+ * Codex is the one provider whose liveness is a real process check:
+ * `live_cwds()` scans /proc for a process whose comm is "codex" and whose cwd
+ * is the project. The suite's codex binary is a stub that `which` finds, not a
+ * running conversation, so the test provides the process itself - a copy of
+ * sleep under the name the scan matches - and then reads the dot the panel
+ * draws for it.
+ *
+ * The dot is the live-process one on both theme families: green, with the
+ * halo the remote dot hides and the glow the dark and light rules cast. The
+ * spawned process is killed and its directory removed in a `finally` so a
+ * failing assertion cannot leave a live-looking Codex row behind for the next
+ * spec.
+ */
+test('a live Codex process keeps the green dot and its halo on both themes', async ({
+  page
+}) => {
+  await page.goto();
+
+  // The fixture, asserted rather than assumed: this is the row the process
+  // below will light.
+  const listing = await page.request.get(CODEX_SESSIONS);
+  expect(listing.ok()).toBe(true);
+  const seeded = (
+    (await listing.json()).sessions as Array<Record<string, any>>
+  ).find(row => row.name === CODEX_ROW);
+  expect(seeded).toBeTruthy();
+  const projectPath = String(seeded!.project_path);
+  expect(projectPath.endsWith('codex-branch')).toBe(true);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'galata-codex-'));
+  const binary = path.join(dir, 'codex');
+  fs.copyFileSync('/bin/sleep', binary);
+  fs.chmodSync(binary, 0o755);
+  const child = childProcess.spawn(binary, ['600'], {
+    cwd: projectPath,
+    stdio: 'ignore'
+  });
+  child.on('error', error => {
+    console.error('the codex stub failed to spawn', error);
+  });
+  try {
+    await expect
+      .poll(
+        async () => {
+          const response = await page.request.get(CODEX_SESSIONS);
+          if (!response.ok()) {
+            return false;
+          }
+          const rows = (await response.json()).sessions as Array<
+            Record<string, any>
+          >;
+          return rows.some(row => row.name === CODEX_ROW && row.live === true);
+        },
+        { timeout: 15000 }
+      )
+      .toBe(true);
+
+    await openPanelTab(page, 'codex');
+    const panel = page.locator('#' + panelId('codex'));
+    await expect(panel).toBeVisible();
+    await expect(panel.locator('.jp-AiAssistantsPanel-loading')).toBeHidden();
+    // The panel's state may predate the spawned process; Refresh reads the
+    // store again instead of waiting out the 30s poll.
+    await panel.locator('button[title="Refresh"]').click();
+
+    const row = panel
+      .locator('.jp-AiAssistantsPanel-row')
+      .filter({
+        has: page.locator('.jp-AiAssistantsPanel-nameText', {
+          hasText: new RegExp(`^${CODEX_ROW}$`)
+        })
+      })
+      .first();
+    await expect(row).toBeVisible({ timeout: 15000 });
+    const dot = row.locator(DOT).first();
+    await expect(dot).toBeVisible({ timeout: 40000 });
+
+    // A live dot is never the remote-control one, and it announces which
+    // assistant is running.
+    await expect(dot).not.toHaveClass(/jp-AiAssistantsPanel-dotRemote/);
+    await expect(dot).toHaveAttribute(
+      'title',
+      'A Codex session is active in this project'
+    );
+    await expect(dot).toHaveAttribute(
+      'aria-label',
+      'A Codex session is active in this project'
+    );
+
+    const read = async () =>
+      await dot.evaluate(el => ({
+        isLight: document.body.getAttribute('data-jp-theme-light'),
+        filter: getComputedStyle(el).filter,
+        fill: getComputedStyle(
+          el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
+        ).fill,
+        halo: (() => {
+          const box = (
+            el.querySelector('.jp-AiAssistantsPanel-dotHalo') as Element
+          ).getBoundingClientRect();
+          return [Math.round(box.width), Math.round(box.height)];
+        })()
+      }));
+
+    await page.theme.setTheme('JupyterLab Dark');
+    const dark = await read();
+    expect(dark.isLight).toBe('false');
+    expect(dark.fill).toBe(GREEN);
+    // One pass, in the dot's own colour - the live dot untouched.
+    expect(dark.filter.match(/drop-shadow/g)).toHaveLength(1);
+    expect(dark.filter).toContain(GREEN);
+    // The 8px disc behind the 6px light is on screen, not hidden as it is on
+    // the remote dot.
+    expect(dark.halo).toEqual([8, 8]);
+    await panel.screenshot({ path: shotPath('live-dot-dark') });
+
+    await page.theme.setTheme('JupyterLab Light');
+    const light = await read();
+    expect(light.isLight).toBe('true');
+    expect(light.fill).toBe(GREEN);
+    // Three mint passes: the light theme's glow, also untouched.
+    expect(light.filter.match(/drop-shadow/g)).toHaveLength(3);
+    expect(light.filter).toContain('rgb(165, 214, 167)');
+    expect(light.halo).toEqual([8, 8]);
+    await panel.screenshot({ path: shotPath('live-dot-light') });
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

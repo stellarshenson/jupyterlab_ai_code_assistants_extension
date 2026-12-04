@@ -2,6 +2,16 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.36] - 2026-12-04
+
+### Added
+
+- Three functional end-to-end Galata tests for the remote-control dot: both themes plus a page reload, the remote mark only on the remote rows, and a live Codex process keeping the green dot
+
+### Changed
+
+- The remote-control dot in the Claude panel takes the brand colour with no halo: the brighter brand token on dark themes and the token that meets 3:1 on light themes; the green live-process dot is unchanged
+
 ## [1.3.33] - 2026-11-16
 
 ### Added

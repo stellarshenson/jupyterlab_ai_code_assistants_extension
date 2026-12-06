@@ -25,9 +25,10 @@ from jupyter_server.auth.decorator import ws_authenticated
 from jupyter_server.base.handlers import APIHandler, JupyterHandler
 from jupyter_server.base.websocket import WebSocketMixin
 from jupyter_server.utils import url_path_join
+from tornado.ioloop import IOLoop
 from tornado.websocket import WebSocketClosedError, WebSocketHandler
 
-from . import colour_store, migrate, registry, state
+from . import colour_store, migrate, path_watch, registry, state
 from .store import (
     LaunchRefused,
     MoveRefused,
@@ -50,6 +51,11 @@ SETTINGS_PLUGIN_ID = "@stellarshenson/jupyterlab-ai-code-assistants-extension"
 # fixed, so JupyterLab's own app may not be in the settings dict yet when these
 # handlers are registered - the lookup below happens per request instead.
 _web_app = None
+
+#: The PATH watcher (ACC-PROV-267-INSTALL-WATCH), or None before setup starts
+#: it. One per process: setup runs again when a test builds a second server,
+#: and a second watch thread would double every push.
+_path_watcher = None
 
 
 # bash one-liner that waits until the JL WebSocket client has resized the pty
@@ -609,20 +615,23 @@ async def pooled_roster(force: bool = False) -> list[dict]:
     return await asyncio.shield(pool.future)
 
 
-async def _status_payload(handler: APIHandler, force: bool = False) -> dict:
+async def _status_payload(force: bool = False) -> dict:
     """The status answer: the roster plus what is read per request.
 
-    ``server_root_dir`` is the root path Jupyter serves from; home when unset.
-    A leading ``~`` is expanded - some deployments leave the setting as
-    ``~/workspace``, and the frontend compares it against absolute session
-    paths, so an unexpanded ``~`` never matches.
+    Built without a request handler, because the PATH watcher pushes it when
+    no request exists. ``server_root_dir`` is the root path Jupyter serves
+    from; home when unset. A leading ``~`` is expanded - some deployments
+    leave the setting as ``~/workspace``, and the frontend compares it against
+    absolute session paths, so an unexpanded ``~`` never matches.
     """
-    root_dir = os.path.expanduser(handler.settings.get("server_root_dir") or "~")
+    settings = getattr(_web_app, "settings", None) or {}
+    root_dir = os.path.expanduser(settings.get("server_root_dir") or "~")
+    contents_manager = settings.get("contents_manager")
     return {
         "root_dir": str(root_dir),
         "providers": await pooled_roster(force),
         "delete_to_trash": bool(
-            getattr(handler.contents_manager, "delete_to_trash", True)
+            getattr(contents_manager, "delete_to_trash", True)
         ),
     }
 
@@ -641,7 +650,7 @@ class StatusHandler(APIHandler):
 
     @tornado.web.authenticated
     async def get(self) -> None:
-        self.finish(json.dumps(await _status_payload(self)))
+        self.finish(json.dumps(await _status_payload()))
 
 
 class RefreshHandler(APIHandler):
@@ -654,7 +663,7 @@ class RefreshHandler(APIHandler):
 
     @tornado.web.authenticated
     async def post(self) -> None:
-        status = await _status_payload(self, force=True)
+        status = await _status_payload(force=True)
         windows = broadcast({"type": "refresh", "status": status})
         self.finish(json.dumps({**status, "windows": windows}))
 
@@ -1724,6 +1733,45 @@ class CallbackHandler(_ProviderHandler):
         self.finish(json.dumps({"status": status}))
 
 
+def _start_path_watch() -> None:
+    """Watch PATH so an installed or removed assistant reaches every window.
+
+    The watch thread does the inotify reads, the debounce and (through
+    ``pooled_roster``'s executor) the PATH stat; only the push returns to the
+    IOLoop, which every other extension in the lab shares. Idempotent: setup
+    may run more than once and the first watcher is kept.
+    """
+    global _path_watcher
+    if _path_watcher is not None:
+        return
+    loop = IOLoop.current()
+    last_pushed: list[dict] | None = None
+
+    async def push() -> None:
+        nonlocal last_pushed
+        status = await _status_payload(force=True)
+        # A burst that left the roster unchanged reaches no window. The
+        # baseline is this watcher's last push, not the pool: a window's
+        # status GET can repopulate the pool inside the debounce, and a pool
+        # comparison would suppress a push the other windows need.
+        if status["providers"] == last_pushed:
+            return
+        last_pushed = status["providers"]
+        broadcast({"type": "refresh", "status": status})
+
+    def changed() -> None:
+        try:
+            loop.add_callback(push)
+        except RuntimeError:
+            # The loop this watcher was armed under is closed: the server the
+            # watcher belongs to is gone.
+            pass
+
+    _path_watcher = path_watch.watch(
+        os.environ.get("PATH", "").split(os.pathsep), changed
+    )
+
+
 def setup_route_handlers(web_app) -> None:
     global _web_app
     _web_app = web_app
@@ -1791,3 +1839,4 @@ def setup_route_handlers(web_app) -> None:
     ]
 
     web_app.add_handlers(host_pattern, handlers)
+    _start_path_watch()

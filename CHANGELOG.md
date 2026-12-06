@@ -2,6 +2,17 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.39] - 2026-12-06
+
+### Added
+
+- A watch on the server's `PATH` directories: installing an assistant's CLI docks its panel and uninstalling it drops the panel at once, with no page reload and no Refresh command
+- A functional Galata test for both directions: a stub CLI appears and the panel docks without a reload, then the stub is removed and the panel drops
+
+### Changed
+
+- The installed-assistant check runs off the JupyterLab event loop and only when a watched directory changes: one roster probe per debounced burst, and a push only when the roster changed
+
 ## [1.3.36] - 2026-12-04
 
 ### Added

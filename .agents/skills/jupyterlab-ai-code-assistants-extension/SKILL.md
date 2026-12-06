@@ -20,7 +20,7 @@ Runbook for sessions the assistant panels list. List, rename, move, delete, bran
 - `sessions branch SESSION -a ID [--name NAME]` - the branch becomes current; unnamed, it is numbered after SESSION's title
 - `sessions switch SESSION -a ID` - makes SESSION its project's current session
 - SESSION is the full id `sessions list` prints; `-p PATH` names the project holding it, else every project is searched
-- `refresh` after installing or removing an assistant CLI: panels dock or leave in every open window
+- `refresh` re-probes the installed assistants now; panels also dock or leave on their own when an assistant CLI is installed or removed
 - A Codex move forks into the target under a new id and archives the source; resume the id the command prints after `as`
 - Exit 2: usage error, or several servers run - pass `--url`
 - Exit 3: no server answers - start JupyterLab or pass `--url`

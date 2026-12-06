@@ -185,6 +185,20 @@ Availability is two-dimensional - the user's setting and whether the CLI binary 
   - test-tags: UNIT
   - log: 2026-10-27T12:41:32Z @kj added
   - log: 2026-10-27T22:31:10Z @kj closed: status requests that coincide share one server probe for every window, with a 1 s reuse window, and a window's coinciding triggers send one status request for all its panels; reason: the line names the tests, the mutations that redden them, build 1.2.283 and the gate counts, as the close stage requires
+- [x] `ACC-PROV-267-INSTALL-WATCH` **Assistant install and uninstall seen without a refresh** - MEDIUM; installing or uninstalling an assistant CLI while JupyterLab runs adds or drops that assistant's panel at once, with no page reload and no Refresh command; no timer checks the installed assistants
+  - evidence: Galata install-watch.spec.ts passed at v1.3.38 before and after the fix: the Gemini panel docks when a stub is written into $JLAB_TEST_SCRATCH/bin with no reload and no Refresh click, the page marker proves no navigation, and the panel drops when the stub goes; pytest test_path_watch.py 10 passed covers one push per burst, no push for an unchanged roster, a created-later directory watched through its ancestor and the forced probe; mutations redden the named tests (no callback, no debounce, callback on the loop, watcher not started, push without force, no equality return, no ancestor pass, no rescan); make test exit 0 at v1.3.38: jest 468, pytest 599; prettier and lint 0 warnings 0 errors; review SHIP after 2 rounds, 2 MINOR out of bar
+  - related: ACC-PROV-16
+  - related: ACC-PROV-230-NO-TIMER
+  - test: Galata: with the lab open, add an executable named gemini to a PATH directory and assert its panel appears with no reload; remove it and assert the panel drops the same way
+  - test-tags: UNIT, E2E
+  - mechanism: 2026-12-06T15:50:38Z @kj a missing PATH directory is watched through its nearest existing ancestor and watched directly once it appears; a burst whose forced probe returns the roster last pushed broadcasts nothing
+  - mechanism: 2026-12-06T14:41:11Z @kj the inotify reads, the debounce and the PATH stat run off the IOLoop, in the watcher's own thread and the existing executor; only the roster push returns to the loop, which other extensions share
+  - mechanism: 2026-12-06T14:39:40Z @kj an inotify watch on every existing PATH directory; a create, delete, move-in or move-out triggers one forced status probe, and a changed roster is pushed to every window as the refresh message the events socket already carries
+  - log: 2026-12-06T14:39:40Z @kj added
+  - log: 2026-12-06T14:39:47Z @kj edited title "Installed assistant appears without a refresh" -> "Assistant install and uninstall seen without a refresh"; text "installing an assistant CLI while JupyterLab runs makes its panel available at once, with no page reload and no Refresh command; no timer checks the installed assistants" -> "installing or uninstalling an assistant CLI while JupyterLab runs adds or drops that assistant's panel at once, with no page reload and no Refresh command; no timer checks the installed assistants"; test "Galata: with the lab open, add an executable named claude to a PATH directory; the Claude panel appears with no reload and no Refresh click" -> "Galata: with the lab open, add an executable named claude to a PATH directory and assert its panel appears with no reload; remove it and assert the panel drops the same way"
+  - log: 2026-12-06T14:41:11Z @kj mechanism overridden; reason: the IOLoop is shared with every other extension in the lab and must not be clogged
+  - log: 2026-12-06T15:28:46Z @kj edited test "Galata: with the lab open, add an executable named claude to a PATH directory and assert its panel appears with no reload; remove it and assert the panel drops the same way" -> "Galata: with the lab open, add an executable named gemini to a PATH directory and assert its panel appears with no reload; remove it and assert the panel drops the same way"
+  - log: 2026-12-06T15:50:39Z @kj closed; reason: the close stage requires the tests, mutations and gate counts on the evidence line
 
 ## Settings `SETT`
 

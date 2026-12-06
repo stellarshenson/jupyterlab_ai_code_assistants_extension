@@ -49,7 +49,7 @@ Chat-panel extensions re-implement the agent loop and trail the real tool. This 
 - **Presentation modes** - label rows by session name or by path relative to the JupyterLab root
 - **Conflict-safe upgrade** - if a retired standalone extension is still installed, its panel wins and this extension stands down for that assistant
 - **DeepSeek in the terminal** - the panel runs the community TUI bundle, because the DeepSeek Harness ships no terminal chat. Without the bundle a launch is refused before a terminal opens
-- **Auto-disabled when absent** - an assistant whose CLI is not on `PATH` shows no panel
+- **Panels follow the installed assistants** - a panel appears when its assistant's CLI is installed on `PATH` and drops when the CLI is removed, at once and with no JupyterLab reload; no timer checks for them
 - **Open Callback** - when an assistant's login redirects to a loopback address that will not load, run Open Callback from the command palette and paste the link. The server makes the request and says whether the login accepted it
 
 ## Requirements
@@ -90,7 +90,7 @@ jupyterlab-ai-code-assistants sessions move <id> --to ~/other-project -a gemini
 jupyterlab-ai-code-assistants sessions delete <id> -a claude
 jupyterlab-ai-code-assistants sessions branch <id> -a claude --name "Experiment"
 jupyterlab-ai-code-assistants sessions switch <id> -a codex
-jupyterlab-ai-code-assistants refresh                           # after installing or removing an assistant CLI
+jupyterlab-ai-code-assistants refresh                           # re-probe now; installs and removals are followed automatically
 ```
 
 - `--url` and `--json` go before the subcommand; `--url` chooses the server when several run

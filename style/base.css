@@ -415,8 +415,10 @@
 }
 
 .jp-AiAssistantsPanel-dot {
-  display: inline-flex;
-  align-items: center;
+  /* DEF-PANE-404-DOT-ALIGN: a full line box in the row's font, so the svg's
+     `vertical-align: middle` puts the dot on the name text's middle, which
+     lies below the 24px row's centre by an amount that changes with the font. */
+  height: auto;
 
   /* drop-shadow, not box-shadow: the glyph is an svg now, and box-shadow would
      halo its square element box rather than the circle inside it. */
@@ -426,6 +428,7 @@
 .jp-AiAssistantsPanel-dot svg {
   width: 8px;
   height: 8px;
+  vertical-align: middle;
 }
 
 /* The theme picks the green, through the circle's own fill rather than a

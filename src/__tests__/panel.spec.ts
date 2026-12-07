@@ -1010,6 +1010,28 @@ describe('DEF-PANE-183 - the status dot follows the name in the DOM', () => {
   });
 });
 
+describe('ACC-PANE-269-DOT-CENTRE, DEF-PANE-404-DOT-ALIGN - the status dot is centred on the name text', () => {
+  it('gives the dot span a row-height line box and its svg vertical-align middle', () => {
+    // jsdom computes no layout, so the rule is read as text; dot-theme.spec.ts measures the position.
+    const css = readFileSync(
+      join(__dirname, '..', '..', 'style', 'base.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    const declarations = (selector: string): string[] =>
+      [...css.matchAll(/([^{}]*)\{([^}]*)\}/g)]
+        .find(([, s]) => s.trim() === selector)![2]
+        .split(';')
+        .map(d => d.trim().replace(/\s*:\s*/, ': '));
+    const dot = declarations('.jp-AiAssistantsPanel-dot');
+    expect(dot).toContain('height: auto');
+    expect(dot).not.toContain('display: inline-flex');
+    expect(dot).not.toContain('align-items: center');
+    expect(declarations('.jp-AiAssistantsPanel-dot svg')).toContain(
+      'vertical-align: middle'
+    );
+  });
+});
+
 describe('DEF-PANE-321 - a successful switch stays quiet', () => {
   it('issues the switch and raises no notification', async () => {
     const success = jest

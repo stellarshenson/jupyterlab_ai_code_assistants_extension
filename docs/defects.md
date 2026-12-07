@@ -2101,6 +2101,13 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - test-tags: UNIT, FUNCTIONAL
   - log: 2026-12-07T12:14:20Z @kj added
   - log: 2026-12-07T15:18:54Z @kj closed: a live conversation the pin snapshot held no longer outranks the pin; project_session_ids adds live ids; running non-current conversations listed (owner ruling 2026-12-07)
+- [x] `DEF-PANE-404-DOT-ALIGN` **Remote control dot sits above text centre** - MINOR; the remote control dot before a session row's name sits slightly higher than the vertical centre of the name text; owner report 2026-12-07; likely cause: the 8px dot is centred on the 24px line box, not on the text
+  - evidence: 1.3.47 style/base.css: dot span is a row-height line box, svg vertical-align: middle; dot-theme.spec.ts dot-centre test 0.0 px in 8 of 8 cases, red on the old stylesheet (1 px at 15 px); full Galata 123 passed; review wf_b4f24a8e-010 SHIP
+  - root-cause: 2026-12-07T17:02:26Z @kj the row centres the 8 px dot box on its 24 px line box, at 12 px; the name text's middle (baseline minus half the x-height) sits lower: -0.5 px at 13 px, -1.0 px at 15 px in the test font; the live-process dot shares the rule
+  - repro: Claude panel, a row with a remote control session: the dot centre is above the centre of the name's letters
+  - test-tags: FUNCTIONAL
+  - log: 2026-12-07T16:00:14Z @kj added
+  - log: 2026-12-07T17:02:26Z @kj closed
 
 ## Colour store `COLO`
 

@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { expect, test } from '@jupyterlab/galata';
+import type { Locator } from '@playwright/test';
 
 import { openPanelTab, panelId, waitForApplication } from './shared';
 
@@ -53,6 +54,34 @@ const GREEN = 'rgb(76, 175, 80)';
 
 const shotPath = (name: string): string =>
   path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
+
+/** Dot centre minus the name text's CSS `middle` (baseline - x-height / 2),
+ * in px, read from the rendered row, plus the baseline's own distance from the
+ * row top. Two zero-width probes in the name text give the baseline (a
+ * zero-height inline-block sits on it) and the x-height (a 1ex-high one); both
+ * are removed again (DEF-PANE-404-DOT-ALIGN). */
+const dotOffset = async (
+  dot: Locator
+): Promise<{ offset: number; baseline: number }> =>
+  await dot.evaluate(el => {
+    const row = el.closest('.jp-AiAssistantsPanel-row')!;
+    const text = row.querySelector('.jp-AiAssistantsPanel-nameText')!;
+    const probe = (height: string): DOMRect => {
+      const span = document.createElement('span');
+      span.style.cssText = `display:inline-block;width:0;height:${height}`;
+      text.appendChild(span);
+      const box = span.getBoundingClientRect();
+      span.remove();
+      return box;
+    };
+    const baseline = probe('0').bottom;
+    const exHeight = probe('1ex').height;
+    const svg = el.querySelector('svg')!.getBoundingClientRect();
+    return {
+      offset: svg.top + svg.height / 2 - (baseline - exHeight / 2),
+      baseline: baseline - row.getBoundingClientRect().top
+    };
+  });
 
 test('the remote-control dot is the brand colour with no halo, and the live dot keeps its green glow', async ({
   page
@@ -155,6 +184,86 @@ test('the remote-control dot is the brand colour with no halo, and the live dot 
   expect(reloaded.fill).toBe(BRAND_LIGHT);
   expect(reloaded.filter).toBe('none');
   await panel.screenshot({ path: shotPath('remote-dot-reload-light') });
+});
+
+/**
+ * Both dots sit on the name text's CSS `middle`, the point `vertical-align:
+ * middle` aligns to, not on the centre of the 24px line box, which lies above
+ * it (DEF-PANE-404-DOT-ALIGN). The remote dot is measured as drawn and the
+ * live-process styling by stripping the remote class from the same element,
+ * on both theme families, at the default UI font size and two steps up
+ * through JupyterLab's own increase-UI-font-size command.
+ */
+test('the status dot is centred on the name text at both themes and font sizes', async ({
+  page
+}) => {
+  await page.goto();
+  await openPanelTab(page, 'claude');
+
+  const panel = page.locator(PANEL);
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('.jp-AiAssistantsPanel-loading')).toBeHidden();
+  const row = panel
+    .locator('.jp-AiAssistantsPanel-row')
+    .filter({
+      has: page.locator('.jp-AiAssistantsPanel-nameText', {
+        hasText: /^branchy$/
+      })
+    })
+    .first();
+  const dot = row.locator(DOT).first();
+  await expect(dot).toHaveClass(/jp-AiAssistantsPanel-dotRemote/, {
+    timeout: 30000
+  });
+
+  const uiFontSize = async () =>
+    parseFloat(
+      await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue(
+          '--jp-ui-font-size1'
+        )
+      )
+    );
+  const crop = async (name: string) => {
+    const box = (await dot.boundingBox())!;
+    const rowBox = (await row.boundingBox())!;
+    await page.screenshot({
+      path: shotPath(name),
+      clip: { x: box.x - 4, y: rowBox.y, width: 48, height: rowBox.height }
+    });
+  };
+
+  const results: Record<string, { offset: number; baseline: number }> = {};
+  for (const step of [0, 2]) {
+    for (let i = 0; i < step; i++) {
+      const before = await uiFontSize();
+      await page.evaluate(async () => {
+        await (window as any).jupyterapp.commands.execute(
+          'apputils:incr-font-size',
+          { key: 'ui-font-size1' }
+        );
+      });
+      await expect.poll(uiFontSize).toBe(before + 1);
+    }
+    for (const theme of ['JupyterLab Dark', 'JupyterLab Light']) {
+      await page.theme.setTheme(theme);
+      const at = `${theme} ${await uiFontSize()}px`;
+      results[`remote ${at}`] = await dotOffset(dot);
+      if (step === 0) {
+        await crop(`align-remote-${theme.split(' ')[1].toLowerCase()}`);
+      }
+      await dot.evaluate((el, cls) => el.classList.remove(cls), REMOTE);
+      results[`live ${at}`] = await dotOffset(dot);
+      if (step === 0) {
+        await crop(`align-live-${theme.split(' ')[1].toLowerCase()}`);
+      }
+      await dot.evaluate((el, cls) => el.classList.add(cls), REMOTE);
+    }
+  }
+  console.log(`DEF-PANE-404-DOT-ALIGN ${JSON.stringify(results)}`);
+  for (const [at, { offset }] of Object.entries(results)) {
+    expect(Math.abs(offset), at).toBeLessThanOrEqual(0.5);
+  }
 });
 
 /**

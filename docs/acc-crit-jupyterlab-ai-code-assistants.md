@@ -769,6 +769,15 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
   - mechanism: 2026-11-16T02:04:53Z @kj a descriptor capability flag read by the core terminal code; the core names no assistant (ACC-PROV-4)
   - log: 2026-11-16T02:04:53Z @kj added
   - log: 2026-11-16T03:56:08Z @kj closed
+- [x] `ACC-PANE-269-DOT-CENTRE` **Status dot centred on the name text** - MEDIUM; the remote control dot and the live-process dot before a row's name sit centred on the middle of the name text (baseline minus half the x-height) within 0.5 px, on dark and light themes and at a larger UI font size
+  - evidence: 1.3.47: Galata dot-theme.spec.ts dot-centre test 0.0 px in 8 of 8 cases (both dots, dark and light, 13 and 15 px); Jest panel.spec.ts dot-rule test; both red on the old stylesheet; Galata 123, Jest 469 passed; reviews wf_b4f24a8e-010, wf_60be7de2-503 SHIP
+  - related: ACC-CLAU-95,ACC-COLO-266-REMOTE-DOT,ACC-PANE-183,DEF-PANE-404-DOT-ALIGN
+  - test: Jest panel.spec.ts: gives the dot span a row-height line box and its svg vertical-align middle; Galata dot-theme.spec.ts: the status dot is centred on the name text at both themes and font sizes
+  - test-tags: UNIT, FUNCTIONAL
+  - mechanism: 2026-12-07T16:10:23Z @kj the dot span is a row-height line box in the row's font; its 8 px svg takes vertical-align: middle, the point the name text's middle sits on
+  - log: 2026-12-07T16:10:23Z @kj added
+  - log: 2026-12-07T17:02:27Z @kj closed
+  - log: 2026-12-07T17:34:55Z @kj edited test "Galata dot-theme.spec.ts: the status dot is centred on the name text at both themes and font sizes" -> "Jest panel.spec.ts: gives the dot span a row-height line box and its svg vertical-align middle; Galata dot-theme.spec.ts: the status dot is centred on the name text at both themes and font sizes"; test-tags "FUNCTIONAL" -> "UNIT, FUNCTIONAL"; evidence "1.3.47: Galata dot-theme.spec.ts 'the status dot is centred on the name text at both themes and font sizes' passes, 0.0 px in 8 of 8 cases (both dots, dark and light, 13 and 15 px), red on the old stylesheet; full Galata 123 passed; review wf_b4f24a8e-010 SHIP" -> "1.3.47: Galata dot-theme.spec.ts dot-centre test 0.0 px in 8 of 8 cases (both dots, dark and light, 13 and 15 px); Jest panel.spec.ts dot-rule test; both red on the old stylesheet; Galata 123, Jest 469 passed; reviews wf_b4f24a8e-010, wf_60be7de2-503 SHIP"
 
 ## Sessions `SESS`
 

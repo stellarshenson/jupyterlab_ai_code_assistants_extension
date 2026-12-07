@@ -2,6 +2,17 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.48] - 2026-12-07
+
+### Added
+
+- A functional Galata test that measures the status dot's offset from the middle of the session name text in the dark and light themes at two UI font sizes
+- A unit test that fails when the stylesheet's dot centring rule is reverted or the dot rule takes a flex or grid display
+
+### Fixed
+
+- The remote control and live-process dot before a session name sits on the middle of the name text; it sat up to 1 px above it
+
 ## [1.3.44] - 2026-12-07
 
 ### Added

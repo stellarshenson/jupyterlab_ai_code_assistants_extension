@@ -1024,8 +1024,9 @@ describe('ACC-PANE-269-DOT-CENTRE, DEF-PANE-404-DOT-ALIGN - the status dot is ce
         .map(d => d.trim().replace(/\s*:\s*/, ': '));
     const dot = declarations('.jp-AiAssistantsPanel-dot');
     expect(dot).toContain('height: auto');
-    expect(dot).not.toContain('display: inline-flex');
-    expect(dot).not.toContain('align-items: center');
+    expect(
+      dot.find(d => /^display: (inline-)?(flex|grid)$/.test(d))
+    ).toBeUndefined();
     expect(declarations('.jp-AiAssistantsPanel-dot svg')).toContain(
       'vertical-align: middle'
     );

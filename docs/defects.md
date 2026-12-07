@@ -2108,6 +2108,13 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - test-tags: FUNCTIONAL
   - log: 2026-12-07T16:00:14Z @kj added
   - log: 2026-12-07T17:02:26Z @kj closed
+- [x] `DEF-PANE-405-DOT-FLEX` **Dot rule Jest test passes with a flex dot** - MINOR; the Jest dot-rule test in panel.spec.ts passes when the dot rule takes display: flex or grid, which puts the dot back on the row centre; it fails on a harmless align-items: center; the Galata dot-theme test catches the flex case
+  - evidence: 1.3.47: panel.spec.ts dot-rule test fails on display flex, inline-flex, grid or inline-grid in the exact .jp-AiAssistantsPanel-dot rule, passes on align-items: center; Jest 469, pytest 608 green; review wf_40c0c6ca-cc7 SHIP; owner scoped Jest to the rule text, other rules left to Galata dot-theme.spec.ts
+  - repro: add display: flex; after height: auto; in .jp-AiAssistantsPanel-dot, run make test: the dot-rule test passes
+  - test-tags: UNIT
+  - root-cause: 2026-12-07T17:44:40Z @kj the test rejects only the two old declarations, display: inline-flex and align-items: center, instead of any flex or grid display
+  - log: 2026-12-07T17:44:40Z @kj added
+  - log: 2026-12-07T18:19:33Z @kj closed
 
 ## Colour store `COLO`
 

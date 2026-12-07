@@ -283,6 +283,22 @@ for _project, _title in (("native-branch", "Native branch"), ("manual-branch", "
         )))
         os.utime(_file, (_now - 1200 + _index, _now - 1200 + _index))
 
+# A Claude project owned by `branch-current.spec.ts` alone: one named
+# conversation the spec opens in a terminal and then branches
+# (DEF-PANE-402-BRANCH-CURRENT). Its mtime sits between the `cli-sync` and the
+# session-delete projects, below every row a "first listed" locator reads.
+_current_cwd = _root / "branch-current"
+_current_cwd.mkdir()
+_current_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_current_cwd))
+_current_dir.mkdir(parents=True)
+_current_file = _current_dir / "branch-current-0.jsonl"
+_current_file.write_text("".join(json.dumps(record) + "\n" for record in (
+    {"cwd": str(_current_cwd)},
+    {"type": "user", "message": {"role": "user", "content": "seed"}},
+    {"type": "custom-title", "customTitle": "Branch current"},
+)))
+os.utime(_current_file, (_now - 2350, _now - 2350))
+
 # A Claude project owned by `click-spinner.spec.ts` alone: one conversation,
 # second newest so it stays alongside `branchy` at the top of the list, and
 # touched by no other spec, so that spec can hold the branch and probe routes

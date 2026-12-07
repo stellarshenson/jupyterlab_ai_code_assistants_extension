@@ -3072,6 +3072,108 @@ def test_claude_a_live_conversation_that_is_the_pin_outranks_a_newer_conversatio
     assert store.delete_branches(CLAUDE_ENCODED, [live, newer]) == [newer]
 
 
+def test_claude_a_live_conversation_the_pin_snapshot_held_does_not_outrank_it(
+    claude, claude_pid_identity
+):
+    """DEF-PANE-402-BRANCH-CURRENT. A branch pins the fork while the source
+    runs in a terminal. The source was in the pin's snapshot, so the pin
+    decides the row, and the source stays live: listed as a branch, kept by
+    Clean Up. A /clear in that terminal creates a conversation the snapshot
+    lacks, and that one takes the row (DEF-SERV-352-CLEAR-PIN-2)."""
+    store, root = claude
+    source, fork, cleared = new_uuid(), new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root, [{"id": source, "turns": 1}, {"id": fork, "turns": 1}]
+    )
+    _live_terminal_record(root, source)
+    state.write_pin(
+        "claude", CLAUDE_ENCODED, fork, store.project_session_ids(CLAUDE_ENCODED)
+    )
+
+    assert store.resolve_current(CLAUDE_ENCODED) == fork
+    listing = store.list_branches(CLAUDE_ENCODED)
+    assert listing["current"] == fork
+    assert [b["session_id"] for b in listing["branches"]] == [source]
+    assert store.delete_branches(CLAUDE_ENCODED, [source]) == []
+
+    # /clear: a metadata-only stub until the next turn, the terminal already on it.
+    (project_dir / f"{cleared}.jsonl").write_text(
+        json.dumps({"type": "last-prompt", "lastPrompt": "hello"}) + "\n",
+        encoding="utf-8",
+    )
+    _live_terminal_record(root, cleared)
+    assert store.resolve_current(CLAUDE_ENCODED) == cleared
+
+
+def test_claude_a_live_stub_that_is_no_branch_is_in_the_pin_snapshot(
+    claude, claude_pid_identity
+):
+    """DEF-PANE-402-BRANCH-CURRENT. Two terminals: one on a /clear stub with no
+    message yet, one on the row's current conversation. The stub is no branch,
+    so only the store's live ids put it in the snapshot a switch writes;
+    without it the stub outranks the chosen conversation and the switch
+    answers the stub as current."""
+    store, root = claude
+    current, chosen, stub = new_uuid(), new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root, [{"id": current, "turns": 1}, {"id": chosen, "turns": 1}]
+    )
+    (project_dir / f"{stub}.jsonl").write_text(
+        json.dumps({"type": "last-prompt", "lastPrompt": "hello"}) + "\n",
+        encoding="utf-8",
+    )
+    _live_terminal_record(root, stub, pid=os.getpid(), age_ms=5000)
+    _live_terminal_record(root, current, pid=os.getppid())
+    assert store.resolve_current(CLAUDE_ENCODED) == current
+
+    # The switch route's pin write (core/routes.py make_current).
+    state.write_pin(
+        "claude", CLAUDE_ENCODED, chosen, store.project_session_ids(CLAUDE_ENCODED)
+    )
+    assert store.resolve_current(CLAUDE_ENCODED) == chosen
+
+
+def test_claude_a_live_conversation_started_after_the_pin_takes_its_stamp(
+    claude, claude_pid_identity
+):
+    """DEF-SERV-352-CLEAR-PIN under DEF-SERV-403-SWITCH-STAMP. A switch pins and
+    stamps P; a conversation N started after the pin runs in a terminal. The
+    listing still gives P's stamp back - it is no newer than the pin - so
+    `claude -c` follows N."""
+    store, root = claude
+    pinned, started = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(root, [{"id": pinned, "turns": 1}])
+    store.switch(CLAUDE_ENCODED, pinned)
+    state.write_pin("claude", CLAUDE_ENCODED, pinned, [pinned])
+    write_claude_tree(root, [{"id": started, "turns": 1}])
+    _live_terminal_record(root, started)
+
+    store.list_sessions()
+    assert (project_dir / f"{pinned}.jsonl").stat().st_mtime <= time.time()
+    newest = max(project_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    assert newest.stem == started
+
+
+def test_claude_a_live_terminal_drops_the_retired_sidecar_pin(
+    claude, claude_pid_identity
+):
+    """DEF-PANE-188 under DEF-SERV-403-SWITCH-STAMP. The retired extension's
+    ``.jl-current`` pin carries no time, so the live rule releases no stamp for
+    it, but the sidecar still goes: left in place it takes the row back once
+    the terminal exits, while `claude -c` resumes the newer conversation."""
+    store, root = claude
+    pinned, live = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root, [{"id": pinned, "turns": 1}, {"id": live, "turns": 1}]
+    )
+    sidecar = project_dir / claude_provider.LEGACY_PIN_FILENAME
+    sidecar.write_text(pinned, encoding="utf-8")
+    _live_terminal_record(root, live)
+
+    assert store.list_sessions()[0]["session_id"] == live
+    assert not sidecar.exists()
+
+
 @pytest.mark.parametrize(
     "record",
     [
@@ -3102,13 +3204,14 @@ def test_claude_a_record_that_is_not_a_live_terminal_leaves_resolution_alone(
     assert store.resolve_current(CLAUDE_ENCODED) == other
 
 
-def test_claude_every_live_terminal_s_conversation_is_excluded(
+def test_claude_every_live_terminal_s_conversation_is_listed_and_kept(
     claude, claude_pid_identity
 ):
-    """DEF-SERV-358. Two live terminals on different conversations of one
-    project: the newest is the row's primary and NEITHER is a branch or an
-    extra session, so Clean Up can delete neither. The older live conversation
-    used to be listed as a branch and removed out from under its terminal."""
+    """DEF-SERV-358 under the owner ruling of 2026-12-07. Two live terminals on
+    different conversations of one project: the newest is the row's primary,
+    the older one is listed as a branch and counted as an extra session, as
+    the other assistants list theirs, and Clean Up can delete neither. The
+    older live conversation used to be removed out from under its terminal."""
     store, root = claude
     older, newer, other = new_uuid(), new_uuid(), new_uuid()
     project_dir = write_claude_tree(
@@ -3129,12 +3232,12 @@ def test_claude_every_live_terminal_s_conversation_is_excluded(
     assert store.resolve_current(CLAUDE_ENCODED) == newer
     row = store.list_sessions()[0]
     assert row["session_id"] == newer
-    assert row["extra_sessions"] == 1
+    assert row["extra_sessions"] == 2
     listing = store.list_branches(CLAUDE_ENCODED)
     assert listing["current"] == newer
-    assert [b["session_id"] for b in listing["branches"]] == [other]
-    # Clean Up sends the branch ids; both live conversations must survive even
-    # a stale list that still names them.
+    assert {b["session_id"] for b in listing["branches"]} == {older, other}
+    # Clean Up sends the branch ids and a stale list may name the current one;
+    # both live conversations survive.
     assert store.delete_branches(CLAUDE_ENCODED, [older, newer, other]) == [other]
     assert (project_dir / f"{older}.jsonl").is_file()
     assert (project_dir / f"{newer}.jsonl").is_file()

@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import re
 import threading
+import time
 
 import pytest
 import tornado
@@ -22,7 +23,13 @@ import tornado
 from jupyterlab_ai_code_assistants_extension.core import registry, routes, state
 from jupyterlab_ai_code_assistants_extension.providers import claude as claude_provider
 
-from .conftest import CLAUDE_ENCODED, new_uuid, write_claude_tree, write_kimi_tree
+from .conftest import (
+    CLAUDE_ENCODED,
+    PROJECT_PATH,
+    new_uuid,
+    write_claude_tree,
+    write_kimi_tree,
+)
 
 
 URL = "jupyterlab-ai-code-assistants-extension"
@@ -1286,6 +1293,98 @@ async def test_a_click_back_keeps_the_stamp_its_switch_wrote(
     stamp = later.stat().st_mtime + 5
     os.utime(later, (stamp, stamp))
     assert _newest(project_dir) == clicked
+
+
+def _live_terminal(root, session_id, pid, age_ms=0):
+    """``sessions/<pid>.json`` as an interactive Claude terminal writes it."""
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / f"{pid}.json").write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "sessionId": session_id,
+                "cwd": PROJECT_PATH,
+                "entrypoint": "cli",
+                "updatedAt": int(time.time() * 1000) - age_ms,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+async def test_a_switch_to_a_branch_holds_while_the_source_runs_in_a_terminal(
+    jp_fetch, present, scratch_stores, monkeypatch
+):
+    """DEF-PANE-402-BRANCH-CURRENT. Branch Session while the source runs in a
+    terminal: the branch route pins the fork, the panel's switch follows, and
+    the route answered `current` = source - the live terminal outranked the pin
+    and released the switch's stamp - so the panel toasted a failed switch. The
+    fork stays current, and keeps `claude -c`, while the busy source's terminal
+    and then the fork's own terminal update their records."""
+    # The live-terminal identity guard (DEF-SERV-359) asks for Claude at the pid.
+    monkeypatch.setattr(claude_provider, "process_comm", lambda _pid: "claude")
+    root = scratch_stores / "claude"
+    source, fork = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root, [{"id": source, "turns": 1}, {"id": fork, "turns": 1}]
+    )
+    _live_terminal(root, source, os.getpid())
+    store = registry.get("claude").store
+    # The branch route's own pin write (core/routes.py BranchHandler).
+    state.write_pin(
+        "claude", CLAUDE_ENCODED, fork, store.project_session_ids(CLAUDE_ENCODED)
+    )
+
+    response = await _post(
+        jp_fetch, "claude", "switch", {"encoded_path": CLAUDE_ENCODED, "session_id": fork}
+    )
+    body = json.loads(response.body)
+    assert body["current"] == body["requested"] == fork
+    # The source terminal keeps appending; the switch's stamp keeps `claude -c`.
+    busy = project_dir / f"{source}.jsonl"
+    os.utime(busy, (time.time() + 5, time.time() + 5))
+    assert _newest(project_dir) == fork
+    # The fork's terminal starts; the busy source's record is the newer one.
+    _live_terminal(root, fork, os.getppid(), age_ms=5000)
+    response = await jp_fetch(URL, "providers", "claude", "sessions")
+    assert json.loads(response.body)["sessions"][0]["session_id"] == fork
+
+
+@pytest.mark.parametrize(
+    "pin", ["none", "snapshot-less", "snapshot-without-live"]
+)
+async def test_a_switch_keeps_its_stamp_while_another_conversation_runs(
+    jp_fetch, present, scratch_stores, monkeypatch, pin
+):
+    """DEF-SERV-403-SWITCH-STAMP. A switch to B while A runs in a terminal,
+    on a row with no pin, a pin without a snapshot, or a pin whose snapshot
+    lacks A: the route's own read of the project, under the old pin, released
+    B's stamp, so the panel showed B while `claude -c` resumed A after its
+    next turn (ACC-CLAU-100)."""
+    monkeypatch.setattr(claude_provider, "process_comm", lambda _pid: "claude")
+    root = scratch_stores / "claude"
+    live, chosen, old = new_uuid(), new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root, [{"id": sid, "turns": 1} for sid in (live, chosen, old)]
+    )
+    _live_terminal(root, live, os.getpid())
+    if pin == "snapshot-less":
+        state.write_pin("claude", CLAUDE_ENCODED, old)
+    elif pin == "snapshot-without-live":
+        state.write_pin("claude", CLAUDE_ENCODED, old, [chosen, old])
+
+    response = await _post(
+        jp_fetch, "claude", "switch", {"encoded_path": CLAUDE_ENCODED, "session_id": chosen}
+    )
+    body = json.loads(response.body)
+    assert body["current"] == body["requested"] == chosen
+    lead = (project_dir / f"{chosen}.jsonl").stat().st_mtime - time.time()
+    assert lead > claude_provider.SWITCH_MTIME_LEAD_S - 60
+    # A's terminal writes its next turn; `claude -c` stays on B.
+    busy = project_dir / f"{live}.jsonl"
+    os.utime(busy, (time.time() + 5, time.time() + 5))
+    assert _newest(project_dir) == chosen
 
 
 async def test_a_branch_pin_yields_only_to_a_conversation_created_after_it(

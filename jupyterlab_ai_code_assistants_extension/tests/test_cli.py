@@ -20,10 +20,17 @@ from datetime import datetime, timezone
 import pytest
 
 from jupyterlab_ai_code_assistants_extension import cli
-from jupyterlab_ai_code_assistants_extension.core import registry, routes
+from jupyterlab_ai_code_assistants_extension.core import registry, routes, state
+from jupyterlab_ai_code_assistants_extension.providers import claude as claude_provider
 
-from .conftest import PROJECT_PATH, new_uuid, write_kimi_tree
-from .test_routes import URL, present  # noqa: F401
+from .conftest import (
+    CLAUDE_ENCODED,
+    PROJECT_PATH,
+    new_uuid,
+    write_claude_tree,
+    write_kimi_tree,
+)
+from .test_routes import URL, _live_terminal, present  # noqa: F401
 
 HEADER = "ASSISTANT\tSESSION ID\tLAST ACTIVITY\tCURRENT\tPROJECT\tTITLE"
 
@@ -434,6 +441,32 @@ async def test_delete_of_a_session_a_terminal_runs_exits_4(
         f"Kimi session {kimi['other']} is open in a running terminal; close it first.\n"
     )
     assert kimi["other"] in await branch_ids(jp_fetch)
+
+
+async def test_delete_of_a_claude_session_a_terminal_runs_exits_4(
+    jp_fetch, scratch_stores, present, capsys, monkeypatch  # noqa: F811
+):
+    """The Claude twin: the running conversation is not the row's current one,
+    because the pin's snapshot held it; it is listed, so the command finds it,
+    and the server keeps it."""
+    monkeypatch.setattr(claude_provider, "process_comm", lambda _pid: "claude")
+    root = scratch_stores / "claude"
+    running, current = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root, [{"id": running, "turns": 1}, {"id": current, "turns": 1}]
+    )
+    state.write_pin("claude", CLAUDE_ENCODED, current, [running, current])
+    _live_terminal(root, running, os.getpid())
+    store = registry.get("claude").store
+    monkeypatch.setattr(routes, "_proc_pids", lambda: [4242])
+    monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: "/nowhere")
+    monkeypatch.setattr(store, "owns_pid", lambda pid: pid == 4242)
+    monkeypatch.setattr(store, "session_id_for_pid", lambda pid: running)
+    assert await run("sessions", "delete", running, "-a", "claude") == 4
+    assert capsys.readouterr().err == (
+        f"Claude Code session {running} is open in a running terminal; close it first.\n"
+    )
+    assert (project_dir / f"{running}.jsonl").is_file()
 
 
 async def test_a_session_nobody_holds_exits_5(jp_fetch, kimi, capsys):

@@ -650,7 +650,9 @@ def _live_terminal_by_cwd(root: Path) -> dict[str, list[dict]]:
 
 
 def _live_conversations(
-    live_by_cwd: dict[str, list[dict]], project_dir: Path
+    live_by_cwd: dict[str, list[dict]],
+    project_dir: Path,
+    not_primary: frozenset[str] = frozenset(),
 ) -> tuple[str | None, set[str]]:
     """The conversations live terminals of ``project_dir`` run, and the newest.
 
@@ -660,9 +662,9 @@ def _live_conversations(
     that project's own directory. Several terminals for one project - the root
     and a subfolder, or two windows on different conversations - are all
     returned: the newest ``updatedAt`` is the row's primary, and every one of
-    them must stay out of the branch list and out of Clean Up, because
-    deleting the conversation a terminal is in loses the work it holds
-    (DEF-SERV-358).
+    them must stay out of Clean Up, because deleting the conversation a
+    terminal is in loses the work it holds (DEF-SERV-358). An id in
+    ``not_primary`` is live but never the primary.
 
     A metadata-only stub counts: after ``/clear`` the new conversation has no
     message until the next turn, and the terminal is already on it.
@@ -678,6 +680,8 @@ def _live_conversations(
             if not (project_dir / f"{session_id}.jsonl").is_file():
                 continue
             live.add(session_id)
+            if session_id in not_primary:
+                continue
             updated_at = record["updated_at"]
             if best is None or updated_at > best[0]:
                 best = (updated_at, session_id)
@@ -1154,8 +1158,11 @@ class ClaudeStore(SessionStore):
         this function's answer, deleted the conversation the user was working
         in. The terminal's pid file is the only record that knows, so when it
         names a conversation of this project that conversation is chosen, any
-        switch stamp on the abandoned one is released, and the pin resumes
-        deciding once no terminal runs another conversation.
+        switch stamp no newer than the pin is released, and the pin resumes
+        deciding once no terminal runs another conversation. A conversation the
+        pin's snapshot already held is the exception: it existed when the user
+        chose the pin, so it does not outrank that choice, also when a terminal
+        resumes it later (DEF-PANE-402-BRANCH-CURRENT).
 
         A pin whose transcript records a cwd that does not encode to this
         directory is HONOURED. The cwd check below ranks unpinned transcripts,
@@ -1187,11 +1194,27 @@ class ClaudeStore(SessionStore):
         # it IS the pin: a plain id drops the pin's ``known`` snapshot, so a
         # newer conversation cannot supersede the terminal. Release the stamp
         # only when the terminal has left the pinned one; it is thirty days
-        # ahead and would keep `claude -c` on the conversation it left.
-        live, _ = _live_conversations(live_by_cwd or {}, project_dir)
+        # ahead and would keep `claude -c` on the conversation it left. Only
+        # stamps at or before the pin's own time: a read that holds an older
+        # pin, or none, runs after a newer switch's stamp and before its pin
+        # (the switch route's snapshot read, a poll) and must not take that
+        # stamp (DEF-SERV-403-SWITCH-STAMP).
+        # A live one the snapshot held existed when the user chose the pin - a
+        # switch, a click, a branch - and does not outrank it; one created after
+        # it (/clear) still does; a dangling pin keeps the old rule
+        # (DEF-PANE-402-BRANCH-CURRENT).
+        known = getattr(pinned, "known", None)
+        chosen_over = (
+            known - {pinned}
+            if known and (project_dir / f"{pinned}.jsonl").is_file()
+            else frozenset()
+        )
+        live, _ = _live_conversations(live_by_cwd or {}, project_dir, chosen_over)
         if live:
+            # A pin without a time releases no stamp, but the retired .jl-current
+            # sidecar still goes (DEF-PANE-188, DEF-SERV-403-SWITCH-STAMP).
             if live != pinned:
-                self.release_switch(dirname)
+                self.release_switch(dirname, before=getattr(pinned, "at", None) or 0.0)
             pinned = live
 
         # A conversation created after the pin supersedes it: the pin stops
@@ -1314,7 +1337,6 @@ class ClaudeStore(SessionStore):
             latest = self._resolve_latest(project_dir, index, pinned, live_by_cwd)
             if latest is None:
                 continue
-            _live, live_ids = _live_conversations(live_by_cwd, project_dir)
 
             # ``_resolve_latest`` already picked the cwd consistent with this
             # directory's name when one exists, so its ``projectPath`` is
@@ -1365,9 +1387,7 @@ class ClaudeStore(SessionStore):
                 "extra_sessions": sum(
                     1
                     for p in project_dir.glob("*.jsonl")
-                    if p.stem != session_id
-                    and p.stem not in live_ids
-                    and _has_conversation(p)
+                    if p.stem != session_id and _has_conversation(p)
                 ),
                 "remote_control": bool(session_state.get("remote_control")),
                 # The conversation's own ``/color``, already read from the tail
@@ -1430,7 +1450,6 @@ class ClaudeStore(SessionStore):
         if latest is None:
             return None
         current = latest.get("sessionId")
-        _live, live_ids = _live_conversations(live_by_cwd, project_dir)
 
         summaries: dict[str, str] = {}
         if isinstance(index, dict):
@@ -1443,16 +1462,14 @@ class ClaudeStore(SessionStore):
         # Metadata-only transcripts are the shape Claude writes while a fork
         # or bridge session is being created, not conversations, so they are no
         # branches. The current conversation is exempt whatever its shape: the
-        # row already names it, and this path must not second-guess that. Every
-        # conversation a live terminal of this project runs is exempt too - a
-        # terminal's conversation is not a branch Clean Up may take
-        # (DEF-SERV-358).
+        # row already names it, and this path must not second-guess that. A
+        # conversation a live terminal runs is listed like any other;
+        # ``delete_branches`` keeps every live one, so Clean Up cannot take it
+        # (DEF-SERV-358, ACC-SESS-57).
         jsonls = [
             p
             for p in project_dir.glob("*.jsonl")
-            if p.stem != current
-            and p.stem not in live_ids
-            and _has_conversation(p)
+            if p.stem != current and _has_conversation(p)
         ]
         jsonls.sort(key=_activity_ms, reverse=True)
         bg_owned = bg_agents_cached() if include_extras else {}
@@ -1486,6 +1503,19 @@ class ClaudeStore(SessionStore):
             live_by_cwd,
         )
         return latest.get("sessionId") if latest else None
+
+    def project_session_ids(self, encoded_path: str) -> list[str]:
+        """The core's ids plus every conversation a live terminal runs: a /clear
+        stub with no message yet is no branch, and a pin snapshot without it
+        lets it outrank the pin (DEF-PANE-402-BRANCH-CURRENT)."""
+        ids = super().project_session_ids(encoded_path)
+        project_dir = self._project_dir(encoded_path)
+        if project_dir is None:
+            return ids
+        _live, live_ids = _live_conversations(
+            _live_terminal_by_cwd(claude_dir()), project_dir
+        )
+        return ids + sorted(live_ids - set(ids))
 
     def resolve_current(self, encoded_path: str) -> str | None:
         project_dir = self._project_dir(encoded_path)

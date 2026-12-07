@@ -1398,6 +1398,14 @@ Ported from `jupyterlab_claude_code_extension` v1.2.73, the architectural base. 
   - log: 2026-10-15T12:28:04Z @kj added
   - log: 2026-10-15T17:43:52Z @kj edited test "Branch a named Claude session, then inspect its name in the panel and Claude's native session list after reopening; both must show the numbered inherited name" -> "Galata ui-tests/tests/native-branch.spec.ts: the branch's numbered name read back from the sessions route; the argv pinned by tests/test_native_branch.py test_claude_branch_uses_native_commands"; test-tags "MANUAL" -> "UNIT, E2E"
   - log: 2026-10-15T17:43:52Z @kj closed: closed: argv unit-pinned; the browser reads the CLI-written name back - Claude's own session list rendering is not separately shown
+- [x] `ACC-CLAU-268-CHOICE-RUNNING` **A panel choice holds while another conversation runs** - HIGH; a switch, a row click or Branch Session makes the chosen conversation the row's current one while another conversation of the project runs in a terminal, with no warning, and plain 'claude -c' resumes it; the running one stays listed and Clean Up and delete keep it; a conversation a terminal resumes later does not take the row, one created after the choice (/clear) does
+  - evidence: Galata branch-current.spec.ts green (red before the DEF-PANE-402-BRANCH-CURRENT fix); pytest test_a_switch_keeps_its_stamp_while_another_conversation_runs[x3], test_claude_every_live_terminal_s_conversation_is_listed_and_kept, test_claude_a_live_conversation_started_after_the_pin_takes_its_stamp; make test Jest 468, pytest 608; full Galata 122/122
+  - related: ACC-SESS-59, ACC-SESS-55, ACC-CLAU-100, ACC-SESS-57, DEF-PANE-402-BRANCH-CURRENT, DEF-SERV-403-SWITCH-STAMP, DEF-SERV-358-LIVE-SET
+  - test: Galata branch-current.spec.ts (owner's Branch Session steps, no warning, badge reads 2); pytest test_a_switch_keeps_its_stamp_while_another_conversation_runs
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-07T15:19:04Z @kj added; reason: owner rulings of 2026-12-07 on listing and on a later resume belong to the same rule
+  - log: 2026-12-07T15:19:05Z @kj closed
+  - log: 2026-12-07T15:19:16Z @kj edited evidence "Galata branch-current.spec.ts green (red before DEF-PANE-402 fix); pytest test_a_switch_keeps_its_stamp_while_another_conversation_runs[x3], test_claude_every_live_terminal_s_conversation_is_listed_and_kept, test_claude_a_live_conversation_started_after_the_pin_takes_its_stamp; make test Jest 468, pytest 608; full Galata 122/122" -> "Galata branch-current.spec.ts green (red before the DEF-PANE-402-BRANCH-CURRENT fix); pytest test_a_switch_keeps_its_stamp_while_another_conversation_runs[x3], test_claude_every_live_terminal_s_conversation_is_listed_and_kept, test_claude_a_live_conversation_started_after_the_pin_takes_its_stamp; make test Jest 468, pytest 608; full Galata 122/122"
 
 ## Codex Provider `CODE`
 

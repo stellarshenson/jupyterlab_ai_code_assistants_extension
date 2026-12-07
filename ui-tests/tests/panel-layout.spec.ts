@@ -409,7 +409,7 @@ test('DEF-PANE-383 - the section count takes the meta ink', async ({
 test("DEF-PANE-384 - a hovered row takes three quarters of the band's fill", async ({
   page
 }) => {
-  // Tall enough for the 13 seeded All rows, so the list does not scroll and
+  // Tall enough for the 14 seeded All rows, so the list does not scroll and
   // the no-scrollbar case the owner reported is the one under test.
   await page.setViewportSize({ width: 1280, height: 1400 });
   await page.goto();
@@ -505,7 +505,7 @@ test("DEF-PANE-384 - a hovered row takes three quarters of the band's fill", asy
 test('DEF-PANE-387 - a row ends 10px from the panel edge behind the time', async ({
   page
 }) => {
-  // Tall enough for the 13 seeded All rows, so the list does not scroll and
+  // Tall enough for the 14 seeded All rows, so the list does not scroll and
   // the panel edge is the row's own edge (DEF-PANE-384).
   await page.setViewportSize({ width: 1280, height: 1400 });
   await page.goto();
@@ -539,8 +539,8 @@ test('DEF-PANE-387 - a row ends 10px from the panel edge behind the time', async
     Math.abs(wide.rootRight - wide.timeRight - ROW_RIGHT_INSET)
   ).toBeLessThanOrEqual(1);
 
-  // Measured: at 700 the All list still fits its 13 rows (clientHeight 342
-  // against 312 of rows); at 360 it holds 113 and must scroll. A scrolling
+  // Measured: at 700 the All list still fits its 14 rows (clientHeight 342
+  // against 336 of rows); at 360 it holds 113 and must scroll. A scrolling
   // list ends the row at its client edge, the scrollbar taking the strip
   // beyond it.
   await page.setViewportSize({ width: 1280, height: 360 });

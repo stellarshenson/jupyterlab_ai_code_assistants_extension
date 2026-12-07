@@ -2,6 +2,22 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.44] - 2026-12-07
+
+### Added
+
+- A functional Galata test for Branch Session on a Claude conversation that runs in a terminal: the branch becomes current with no warning, and the row's branch badge counts both conversations
+
+### Changed
+
+- The Claude panel lists a running conversation that is not the row's current one, as the other assistants do: it appears in the branch badge, the branch submenus, Manage Sessions and the command line; Clean Up and delete keep it and say so, and a move of it is refused
+- A panel choice (a switch, a row click or Branch Session) holds over a conversation that a terminal resumes later; a conversation created after the choice, such as `/clear`, still takes the row
+
+### Fixed
+
+- Branch Session on a Claude conversation running in a terminal no longer toasts "That conversation could not be made the current one." and leaves the row on the source
+- The first switch on a Claude row while another conversation of the project runs no longer loses the stamp that makes plain `claude -c` resume the chosen conversation
+
 ## [1.3.39] - 2026-12-06
 
 ### Added

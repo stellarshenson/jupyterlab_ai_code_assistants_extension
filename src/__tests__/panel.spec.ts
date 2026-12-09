@@ -4178,7 +4178,145 @@ describe('ACC-SESS-57 - a conversation a live terminal runs is kept', () => {
       document.querySelector('.jp-AiAssistantsPanel-cleanupMessage')!
         .textContent
     ).toBe(
-      'Removed 1 parallel session. One conversation was kept, because a live terminal runs it.'
+      'Removed 1 parallel session. One conversation was kept, because a live terminal runs it: sid-bran.'
     );
+  });
+});
+
+// ------------------------------------------- ACC-SESS-270-LIVE-WARN
+
+describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kept', () => {
+  const serve = (
+    answer: {
+      removed_count: number;
+      removed_ids: string[];
+      live_ids: string[];
+    },
+    branchIds: string[],
+    target: AssistantSessionsPanel
+  ): void => {
+    jest.spyOn(target as any, '_fetch').mockResolvedValue(undefined);
+    request.mockImplementation(
+      (_id: string, path: string, _s: unknown, init?: any) =>
+        Promise.resolve(
+          init?.method === 'DELETE'
+            ? answer
+            : path === 'branches'
+              ? {
+                  current: 'sid-kept',
+                  total: branchIds.length + 1,
+                  branches: branchIds.map(session_id => ({
+                    session_id,
+                    file_mtime: 0,
+                    label: session_id
+                  }))
+                }
+              : {}
+        )
+    );
+  };
+
+  /** Open Clean Up for a project whose branch list is `branchIds`, accept the
+   * one-click Remove, and return the outcome message. */
+  const cleanUp = async (
+    target: AssistantSessionsPanel,
+    branchIds: string[]
+  ): Promise<HTMLElement> => {
+    const done = (target as any)._cleanupParallel(
+      session({ name: 'proj', extra_sessions: branchIds.length })
+    ) as Promise<void>;
+    await flush();
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
+    )
+      .find(button => button.textContent === 'Remove')!
+      .click();
+    await done;
+    return document.querySelector<HTMLElement>(
+      '.jp-AiAssistantsPanel-cleanupMessage'
+    )!;
+  };
+
+  it('names one kept session by its short id past the provider prefix, as an alert', async () => {
+    const prefixed = makePanel({ ...DESCRIPTOR, sessionIdPrefix: 'session-' });
+    try {
+      serve(
+        {
+          removed_count: 1,
+          removed_ids: ['session-live0001'],
+          live_ids: ['session-live0001']
+        },
+        ['session-live0001'],
+        prefixed
+      );
+      const message = await cleanUp(prefixed, ['session-live0001']);
+
+      expect(message.textContent).toBe(
+        'Removed 1 parallel session. One conversation was kept, because a live terminal runs it: live0001.'
+      );
+      expect(message.getAttribute('role')).toBe('alert');
+      expect(
+        message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+      ).toBe(true);
+    } finally {
+      prefixed.dispose();
+    }
+  });
+
+  it('names every kept session by short id in the plural', async () => {
+    serve(
+      {
+        removed_count: 2,
+        removed_ids: ['alpha-1111', 'bravo-2222'],
+        live_ids: ['alpha-1111', 'bravo-2222']
+      },
+      ['alpha-1111', 'bravo-2222'],
+      panel
+    );
+    const message = await cleanUp(panel, ['alpha-1111', 'bravo-2222']);
+
+    expect(message.textContent).toBe(
+      'Removed 2 parallel sessions. 2 conversations were kept, because live terminals run them: alpha-11, bravo-22.'
+    );
+    expect(message.getAttribute('role')).toBe('alert');
+    expect(
+      message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(true);
+  });
+
+  it('keeps the plain status outcome when nothing was kept', async () => {
+    serve(
+      {
+        removed_count: 2,
+        removed_ids: ['alpha-1111', 'bravo-2222'],
+        live_ids: []
+      },
+      ['alpha-1111', 'bravo-2222'],
+      panel
+    );
+    const message = await cleanUp(panel, ['alpha-1111', 'bravo-2222']);
+
+    expect(message.textContent).toBe('Removed 2 parallel sessions.');
+    expect(message.getAttribute('role')).toBe('status');
+    expect(
+      message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(false);
+  });
+
+  it('warns when nothing was removed and the one session was kept', async () => {
+    serve(
+      { removed_count: 0, removed_ids: [], live_ids: ['alpha-1111'] },
+      ['alpha-1111'],
+      panel
+    );
+    const message = await cleanUp(panel, ['alpha-1111']);
+
+    expect(message.textContent).toBe(
+      'Removed 0 parallel sessions. One conversation was kept, because a live terminal runs it: alpha-11.'
+    );
+    expect(message.getAttribute('role')).toBe('alert');
+    expect(
+      message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(true);
   });
 });

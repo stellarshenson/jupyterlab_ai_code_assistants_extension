@@ -119,6 +119,16 @@ function keptCopy(liveIds: string[] | undefined): string {
     : `${kept} conversations were kept, because live terminals run them.`;
 }
 
+/** The Clean Up outcome when the server kept conversations because a live
+ * terminal runs them (ACC-SESS-270-LIVE-WARN): each kept conversation by its
+ * short id, so the terminal that holds it can be found. */
+function keptWarningCopy(liveIds: string[], prefix?: string): string {
+  const shortIds = liveIds.map(id => shortSessionId(id, prefix)).join(', ');
+  return liveIds.length === 1
+    ? `One conversation was kept, because a live terminal runs it: ${shortIds}.`
+    : `${liveIds.length} conversations were kept, because live terminals run them: ${shortIds}.`;
+}
+
 export type PresentationMode = 'name' | 'path';
 
 export const DEFAULT_PRESENTATION_MODE: PresentationMode = 'name';
@@ -1177,11 +1187,21 @@ export class AssistantSessionsPanel extends Widget {
       // The kept listing names conversations that may have just gone.
       this._branchCache = null;
       bar.value = 1;
+      const liveIds = data.live_ids ?? [];
+      // A kept conversation is the one outcome the cleanup must never state
+      // silently (ACC-SESS-270-LIVE-WARN): name every kept id and announce the
+      // line as a warning, while a clean removal stays a plain status.
+      if (liveIds.length > 0) {
+        message.classList.add('jp-AiAssistantsPanel-cleanupWarning');
+        message.setAttribute('role', 'alert');
+      }
       message.textContent = [
         `Removed ${data.removed_count} parallel session${
           data.removed_count === 1 ? '' : 's'
         }.`,
-        keptCopy(data.live_ids)
+        liveIds.length > 0
+          ? keptWarningCopy(liveIds, this._descriptor.sessionIdPrefix)
+          : ''
       ]
         .filter(part => part)
         .join(' ');

@@ -1009,6 +1009,14 @@ Resume, branch, switch, delete and clean up, served by one core against per-prov
   - test-tags: UNIT
   - log: 2026-10-19T17:13:50Z @kj added; reason: the body lists every topic the two references must cover, so a reviewer can check each one
   - log: 2026-10-19T23:30:25Z @kj closed
+- [x] `ACC-SESS-270-LIVE-WARN` **Clean Up warns that an active session was kept** - MEDIUM; when Clean Up cannot remove a session because a terminal is running it, the outcome is a warning that names each kept session by its short id; keeping active sessions is correct, but the cleanup never ends silently
+  - evidence: panel.spec.ts 144 passed incl. 4 LIVE-WARN (short ids, role=alert, warning class, plain status otherwise), each severance mutation-red; make test Jest 473 + pytest 608; Galata cleanup-confirmation green with the real-removal role=status assertions; lint 0; review SHIP
+  - test: jlpm jest src/__tests__/panel.spec.ts -t LIVE-WARN
+  - test-tags: UNIT
+  - mechanism: 2026-12-09T17:03:52Z @kj the DELETE answer carries live_ids; the outcome message becomes a warning naming their short ids and the reason they stayed
+  - log: 2026-12-09T17:03:52Z @kj added
+  - log: 2026-12-09T19:29:36Z @kj closed: closed after the fix and its browser proof
+  - log: 2026-12-09T20:08:41Z @kj edited test "jlpm jest src/__tests__/panel.spec.ts -t LIVE-WARN; Galata ui-tests/tests/cleanup-confirmation.spec.ts" -> "jlpm jest src/__tests__/panel.spec.ts -t LIVE-WARN"; test-tags "UNIT, FUNCTIONAL" -> "UNIT"; evidence "panel.spec.ts 144 passed incl. 4 LIVE-WARN (short ids, role=alert, warning class, plain status otherwise); make test Jest 473 + pytest 608; Galata LIVE-WARN browser test with route-shaped live_ids answer reddens on a severed branch, full suite 124 passed; lint 0; review SHIP" -> "panel.spec.ts 144 passed incl. 4 LIVE-WARN (short ids, role=alert, warning class, plain status otherwise), each severance mutation-red; make test Jest 473 + pytest 608; Galata cleanup-confirmation green with the real-removal role=status assertions; lint 0; review SHIP"
 
 ## Colour `COLO`
 

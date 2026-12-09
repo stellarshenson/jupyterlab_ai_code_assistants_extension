@@ -158,6 +158,10 @@ test('ACC-PANE-221, ACC-PANE-222, ACC-PANE-233 and ACC-PANE-236 - Clean Up warns
   // it so the next project's confirmation is the only dialog.
   const progress = page.locator('.jp-Dialog');
   await expect(progress).toContainText('Removed', { timeout: 15000 });
+  // A clean removal states it plainly: a status line, no warning class.
+  const plain = progress.locator('.jp-AiAssistantsPanel-cleanupMessage');
+  await expect(plain).toHaveAttribute('role', 'status');
+  await expect(plain).not.toHaveClass(/jp-AiAssistantsPanel-cleanupWarning/);
   await progress.locator('.jp-Dialog-button', { hasText: 'Close' }).click();
   await expect(progress).toHaveCount(0);
 

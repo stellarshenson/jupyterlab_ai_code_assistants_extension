@@ -758,6 +758,13 @@ body[data-jp-theme-light='true']
   color: var(--jp-error-color1);
 }
 
+/* Clean Up's kept-conversation outcome (ACC-SESS-270-LIVE-WARN): gets the
+   cleanup warning box and stretches across the outcome dialog so the named
+   short ids read as one statement. */
+.jp-AiAssistantsPanel-cleanupMessage.jp-AiAssistantsPanel-cleanupWarning {
+  align-self: stretch;
+}
+
 /* The two destructive confirmations' lines: the Remove question with its
    caution, and the cleanup question, hint and warning. The warning
    box is separate from the body text because it answers one question - is a

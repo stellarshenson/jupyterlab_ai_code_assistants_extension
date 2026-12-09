@@ -2,6 +2,16 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.49] - 2026-12-09
+
+### Added
+
+- Four unit tests for the Clean Up outcome: one kept session named by short id, several named, nothing kept, and nothing removed with one kept
+
+### Changed
+
+- Clean Up Parallel Sessions warns when the server keeps a session because a live terminal runs it: the outcome names every kept conversation by short id as an alert, instead of only saying a conversation was kept; a clean removal keeps its plain status line
+
 ## [1.3.48] - 2026-12-07
 
 ### Added

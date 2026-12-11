@@ -2101,20 +2101,20 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - test-tags: UNIT, FUNCTIONAL
   - log: 2026-12-07T12:14:20Z @kj added
   - log: 2026-12-07T15:18:54Z @kj closed: a live conversation the pin snapshot held no longer outranks the pin; project_session_ids adds live ids; running non-current conversations listed (owner ruling 2026-12-07)
-- [x] `DEF-PANE-404-DOT-ALIGN` **Remote control dot sits above text centre** - MINOR; the remote control dot before a session row's name sits slightly higher than the vertical centre of the name text; owner report 2026-12-07; likely cause: the 8px dot is centred on the 24px line box, not on the text
-  - evidence: 1.3.47 style/base.css: dot span is a row-height line box, svg vertical-align: middle; dot-theme.spec.ts dot-centre test 0.0 px in 8 of 8 cases, red on the old stylesheet (1 px at 15 px); full Galata 123 passed; review wf_b4f24a8e-010 SHIP
+- [-] `DEF-PANE-404-DOT-ALIGN` **Remote control dot sits above text centre** - MINOR; the remote control dot before a session row's name sits slightly higher than the vertical centre of the name text; owner report 2026-12-07; likely cause: the 8px dot is centred on the 24px line box, not on the text
   - root-cause: 2026-12-07T17:02:26Z @kj the row centres the 8 px dot box on its 24 px line box, at 12 px; the name text's middle (baseline minus half the x-height) sits lower: -0.5 px at 13 px, -1.0 px at 15 px in the test font; the live-process dot shares the rule
   - repro: Claude panel, a row with a remote control session: the dot centre is above the centre of the name's letters
   - test-tags: FUNCTIONAL
   - log: 2026-12-07T16:00:14Z @kj added
   - log: 2026-12-07T17:02:26Z @kj closed
-- [x] `DEF-PANE-405-DOT-FLEX` **Dot rule Jest test passes with a flex dot** - MINOR; the Jest dot-rule test in panel.spec.ts passes when the dot rule takes display: flex or grid, which puts the dot back on the row centre; it fails on a harmless align-items: center; the Galata dot-theme test catches the flex case
-  - evidence: 1.3.47: panel.spec.ts dot-rule test fails on display flex, inline-flex, grid or inline-grid in the exact .jp-AiAssistantsPanel-dot rule, passes on align-items: center; Jest 469, pytest 608 green; review wf_40c0c6ca-cc7 SHIP; owner scoped Jest to the rule text, other rules left to Galata dot-theme.spec.ts
+  - log: 2026-12-11T08:56:40Z @kj rejected: rejected: the owner withdrew the fix; evidence retired: 1.3.47 style/base.css: dot span is a row-height line box, svg vertical-align: middle; dot-theme.spec.ts dot-centre test 0.0 px in 8 of 8 cases, red on the old stylesheet (1 px at 15 px); full Galata 123 passed; review wf_b4f24a8e-010 SHIP; reason: owner ruling 2026-12-11: "sometimes one has to take a step back from bad decision"; ACC-PANE-269-DOT-CENTRE amended: the remote control dot returns to the row centre
+- [-] `DEF-PANE-405-DOT-FLEX` **Dot rule Jest test passes with a flex dot** - MINOR; the Jest dot-rule test in panel.spec.ts passes when the dot rule takes display: flex or grid, which puts the dot back on the row centre; it fails on a harmless align-items: center; the Galata dot-theme test catches the flex case
   - repro: add display: flex; after height: auto; in .jp-AiAssistantsPanel-dot, run make test: the dot-rule test passes
   - test-tags: UNIT
   - root-cause: 2026-12-07T17:44:40Z @kj the test rejects only the two old declarations, display: inline-flex and align-items: center, instead of any flex or grid display
   - log: 2026-12-07T17:44:40Z @kj added
   - log: 2026-12-07T18:19:33Z @kj closed
+  - log: 2026-12-11T08:56:41Z @kj rejected: rejected: the owner withdrew the fix; evidence retired: 1.3.47: panel.spec.ts dot-rule test fails on display flex, inline-flex, grid or inline-grid in the exact .jp-AiAssistantsPanel-dot rule, passes on align-items: center; Jest 469, pytest 608 green; review wf_40c0c6ca-cc7 SHIP; owner scoped Jest to the rule text, other rules left to Galata dot-theme.spec.ts; reason: owner ruling 2026-12-11: "sometimes one has to take a step back from bad decision"; ACC-PANE-269-DOT-CENTRE amended: the remote control dot returns to the row centre
 
 ## Colour store `COLO`
 

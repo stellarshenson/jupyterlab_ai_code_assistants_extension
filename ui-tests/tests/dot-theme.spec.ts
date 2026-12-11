@@ -55,17 +55,20 @@ const GREEN = 'rgb(76, 175, 80)';
 const shotPath = (name: string): string =>
   path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
-/** Dot centre minus the name text's CSS `middle` (baseline - x-height / 2),
- * in px, read from the rendered row, plus the baseline's own distance from the
- * row top. Two zero-width probes in the name text give the baseline (a
- * zero-height inline-block sits on it) and the x-height (a 1ex-high one); both
- * are removed again (DEF-PANE-404-DOT-ALIGN). */
+/** Dot centre minus the name text's CSS `middle` (baseline - x-height / 2)
+ * and dot centre minus the row's centre, in px, read from the rendered row,
+ * plus the name text's left edge and baseline inside the row. Two zero-width
+ * probes in the name text give the baseline (a zero-height inline-block sits
+ * on it) and the x-height (a 1ex-high one); both are removed again
+ * (ACC-PANE-269-DOT-CENTRE). */
 const dotOffset = async (
   dot: Locator
-): Promise<{ offset: number; baseline: number }> =>
+): Promise<{ text: number; row: number; name: number[] }> =>
   await dot.evaluate(el => {
     const row = el.closest('.jp-AiAssistantsPanel-row')!;
     const text = row.querySelector('.jp-AiAssistantsPanel-nameText')!;
+    const rowBox = row.getBoundingClientRect();
+    const nameBox = text.getBoundingClientRect();
     const probe = (height: string): DOMRect => {
       const span = document.createElement('span');
       span.style.cssText = `display:inline-block;width:0;height:${height}`;
@@ -77,9 +80,11 @@ const dotOffset = async (
     const baseline = probe('0').bottom;
     const exHeight = probe('1ex').height;
     const svg = el.querySelector('svg')!.getBoundingClientRect();
+    const centre = svg.top + svg.height / 2;
     return {
-      offset: svg.top + svg.height / 2 - (baseline - exHeight / 2),
-      baseline: baseline - row.getBoundingClientRect().top
+      text: centre - (baseline - exHeight / 2),
+      row: centre - (rowBox.top + rowBox.height / 2),
+      name: [nameBox.left - rowBox.left, baseline - rowBox.top]
     };
   });
 
@@ -187,14 +192,16 @@ test('the remote-control dot is the brand colour with no halo, and the live dot 
 });
 
 /**
- * Both dots sit on the name text's CSS `middle`, the point `vertical-align:
- * middle` aligns to, not on the centre of the 24px line box, which lies above
- * it (DEF-PANE-404-DOT-ALIGN). The remote dot is measured as drawn and the
- * live-process styling by stripping the remote class from the same element,
- * on both theme families, at the default UI font size and two steps up
- * through JupyterLab's own increase-UI-font-size command.
+ * The remote control dot sits on the centre of its 24px row cell; the
+ * live-process dot sits on the name text's CSS `middle`, the point
+ * `vertical-align: middle` aligns to, which lies below the row centre by an
+ * amount that changes with the font (ACC-PANE-269-DOT-CENTRE). The remote dot
+ * is measured as drawn and the live-process styling by stripping the remote
+ * class from the same element, on both theme families, at the default UI font
+ * size and two steps up through JupyterLab's own increase-UI-font-size
+ * command.
  */
-test('the status dot is centred on the name text at both themes and font sizes', async ({
+test('ACC-PANE-269-DOT-CENTRE - the remote dot is on the row centre and the live dot on the name text at both themes and font sizes', async ({
   page
 }) => {
   await page.goto();
@@ -233,7 +240,8 @@ test('the status dot is centred on the name text at both themes and font sizes',
     });
   };
 
-  const results: Record<string, { offset: number; baseline: number }> = {};
+  const results: Record<string, { text: number; row: number; name: number[] }> =
+    {};
   for (const step of [0, 2]) {
     for (let i = 0; i < step; i++) {
       const before = await uiFontSize();
@@ -260,8 +268,10 @@ test('the status dot is centred on the name text at both themes and font sizes',
       await dot.evaluate((el, cls) => el.classList.add(cls), REMOTE);
     }
   }
-  console.log(`DEF-PANE-404-DOT-ALIGN ${JSON.stringify(results)}`);
-  for (const [at, { offset }] of Object.entries(results)) {
+  console.log(`ACC-PANE-269-DOT-CENTRE ${JSON.stringify(results)}`);
+  for (const [at, { text, row: cell }] of Object.entries(results)) {
+    // Each dot against its own reference: remote the row, live the text.
+    const offset = at.startsWith('remote ') ? cell : text;
     expect(Math.abs(offset), at).toBeLessThanOrEqual(0.5);
   }
 });

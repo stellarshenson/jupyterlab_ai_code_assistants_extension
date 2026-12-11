@@ -1010,9 +1010,9 @@ describe('DEF-PANE-183 - the status dot follows the name in the DOM', () => {
   });
 });
 
-describe('ACC-PANE-269-DOT-CENTRE, DEF-PANE-404-DOT-ALIGN - the status dot is centred on the name text', () => {
-  it('gives the dot span a row-height line box and its svg vertical-align middle', () => {
-    // jsdom computes no layout, so the rule is read as text; dot-theme.spec.ts measures the position.
+describe('ACC-PANE-269-DOT-CENTRE - the remote control dot sits on the row centre, the live-process dot on the name text', () => {
+  it('keeps the shared dot rule on the text middle and gives the remote dot an 8px flex box', () => {
+    // jsdom computes no layout, so the rules are read as text; dot-theme.spec.ts measures the position.
     const css = readFileSync(
       join(__dirname, '..', '..', 'style', 'base.css'),
       'utf8'
@@ -1030,6 +1030,13 @@ describe('ACC-PANE-269-DOT-CENTRE, DEF-PANE-404-DOT-ALIGN - the status dot is ce
     expect(declarations('.jp-AiAssistantsPanel-dot svg')).toContain(
       'vertical-align: middle'
     );
+    // The row's align-items centres the remote dot's 8px box; as a flex item
+    // its svg is not moved by vertical-align.
+    const remote = declarations(
+      'body .jp-AiAssistantsPanel-dot.jp-AiAssistantsPanel-dotRemote'
+    );
+    expect(remote).toContain('height: 8px');
+    expect(remote.find(d => /^display: (inline-)?flex$/.test(d))).toBeDefined();
   });
 });
 

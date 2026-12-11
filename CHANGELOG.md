@@ -2,6 +2,13 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.54] - 2026-12-11
+
+### Changed
+
+- The remote control dot before a session name sits on the vertical centre of its row again, as it did before 1.3.48; it keeps its brand colour with no halo, and the green live-process dot stays on the middle of the name text
+- The functional Galata dot test measures the remote control dot against the row centre and the live-process dot against the name text, in the dark and light themes at two UI font sizes; the unit test checks both stylesheet rules
+
 ## [1.3.49] - 2026-12-09
 
 ### Added

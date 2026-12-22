@@ -82,3 +82,41 @@ The brace below is closed. Same session returned; no job had died. CI on `5bc8bb
    - It then runs the confirming round of the project-wide review and writes the conclusions into `~/.claude/skills/jupyterlab-extension/design-language.md` and `design-system/extension-design-system.dc.html`, as the user asked ("update design system in /jupyterlab-extension with those conclusions")
 2. After it returns SHIP: ask the user for commit approval for the project changes; the design-system edits in `~/.claude` stay uncommitted unless the user asks
 3. Active goal (suspended by this brace, reinstated on resume): all functionality per acceptance criteria, criteria updated via pm-tools, unit and Galata tests green, no open defects with root causes recorded, architecture sound, project survived the adversarial review with architect, bug-hunter and ux-designer, last round SHIP. The rulings work must end in a SHIP round for the goal to hold
+
+## BRACE 2026-12-22 15:06 - system restart
+
+### HORIZON
+
+- **SERVER RESTART** - the Star Colonel's invocation: "pause all work because of upcoming system restart"; `brace-horizon` printed `CLEAR` (no usage window near its ceiling)
+- Every process dies; workflow caches do not survive; relaunch from the script and the on-disk checkpoints
+
+### Stopped workflow
+
+1. run `wf_388d3f74-1a1` (task `wo205jsi2`, run 8 of the connection-message campaign), stopped with TaskStop
+   - script: `tmp/workflows/error-page/mark.js` (gitignored under `tmp/`, on the workspace disk)
+   - args verbatim: `{"model": "opus"}`
+   - transcript dir: `~/.claude/projects/-home-lab-workspace-private-jupyterlab-jupyterlab-ai-code-assistants-extension/fb37190a-51f7-4f7d-825d-6e4b1efa0932/subagents/workflows/wf_388d3f74-1a1`
+   - phase reached: Fix DONE - `tmp/workflows/error-page/mark-fix.json` status done; patches `patches/r5-plan.diff` (review round 3 plan, two text deletions), `patches/r5-mark.diff` (route-side mark), `patches/mark.diff` (whole tree, sha256 739ad5287a84...); pytest 611 passed; test_init_waiter.py 30 of 30 twice. Verify had STARTED (agent a4fa61a78032aaa2b) and wrote no `mark-verify.json`
+   - relaunch: `Workflow({scriptPath: '/home/lab/workspace/private/jupyterlab/jupyterlab_ai_code_assistants_extension/tmp/workflows/error-page/mark.js', args: {model: 'opus'}})`. The Fix agent's idempotency rule returns `mark-fix.json` unchanged (it exists with status done and the tree diff equals `patches/mark.diff`); Verify, then Remedy/Recheck only on refusal, then Gates run fresh
+   - same session only: `resumeFromRunId: 'wf_388d3f74-1a1'` replays Fix from cache
+
+### Tree difference from the stop
+
+- None: `git status --porcelain` listed the same 23 modified files before and after the stop
+
+### State
+
+- HEAD `ee72cf8` (release 1.3.54) on `main`; 23 modified files uncommitted (the campaign, version 1.3.55); `git diff HEAD -- src ui-tests jupyterlab_ai_code_assistants_extension` equals `tmp/workflows/error-page/patches/mark.diff`
+- Run 8's change: LaunchHandler.post calls the ptyproc's `setwinsize(1, 1)` and then writes the newline; `_INIT_WAITER` no longer marks its own pty, and its baseline read is removed (the timeout restores the fixed 24x80 spawn size). The installed copy in `/opt/conda` is still run 7's code; run 8's Gates stage installs and reloads
+- Trackers: `DEF-SERV-417-SIZE-LOST` filed 2026-12-22 (MINOR, open, locked until 2026-12-23T13:00:51Z); campaign items still open until the review ships: ACC-PANE-271 to 276, DEF-PANE-406 to 409, DEF-GUARD-410 to 415, DEF-SERV-416, DEF-SERV-417; `pm-tools check docs/` 0 errors, 1043 warnings
+- Running jobs of this project: none. Detached compute: none. Paused processes: none
+- Campaign record: `tmp/workflows/error-page/README.md` entries 1 to 12; review round 3 result `tmp/workflows/error-page/review-r3.json` (PLAN; its loop.state is the input of round 4)
+
+### Pending work, in order
+
+1. **FIRST ACTION** - relaunch run 8 (command above) and wait for it
+2. On green gates: `pm-tools log` the outcome on DEF-SERV-417 (`--author @kj`); extend `review.js` for round 4 (STATE_FNV of `review-r3.json` loop.state; a ponytail-r4 stage over `r5-plan.diff` and `r5-mark.diff`); write `review-r4-args.json` (`model: 'opus'`, `round: 4`, state = `review-r3.json` loop.state verbatim, two appliedFixes with those patches, the round 3 waiter guarantee as barGuarantee on the mark fix); launch; save the result to `review-r4.json`
+3. On SHIP: ask the Star Colonel about one confirming round (recommend no); close the campaign trackers with evidence; journal entry via `/journal:update` naming every run; update and run `close.js`; ask for commit approval
+4. Afterwards: `/upgrade-jupyterlab-extension` (needs a clean tree); PyPI upload of 1.3.44 only on the Star Colonel's word
+5. To raise with the Star Colonel: `ui-tests/.venv` holds a stale installed copy of this package (refresh needs a direct pip install, his word); run 8 removed the waiter's baseline read as no longer doing any work
+6. Active goal (suspended by this brace, reinstated on resume): `CONNECTION_ERROR_HTML_PAGE_DONE` - functionality per acceptance criteria, criteria updated via pm-tools, unit and functional tests green, no defects open, root causes fixed or rejected by the user, adversarial review (graph, architect, bug-hunter, ux-designer, ponytail rows) with the last round SHIP, done in chained resumable workflows

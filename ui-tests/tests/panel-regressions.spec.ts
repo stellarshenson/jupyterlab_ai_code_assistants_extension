@@ -878,6 +878,152 @@ test("ACC-PANE-276-LAB-CONN - Open Terminal names a lost connection when Jupyter
   }
 });
 
+test('DEF-PANE-419-FB-OUTAGE - Show in File Browser names a lost connection', async ({
+  page
+}) => {
+  await page.goto();
+  // Shut, so the file browser opening is seen.
+  await page.sidebar.close('left');
+  await openPanelTab(page, 'claude');
+
+  // A folder the server reports missing opens the file browser as before;
+  // then JupyterLab's read of the folder fails and no answer is invented.
+  let lost = false;
+  let missing = 0;
+  let read = 0;
+  await page.route('**/api/contents/branchy*', async (route: any) => {
+    if (lost) {
+      read += 1;
+      await route.abort();
+      return;
+    }
+    missing += 1;
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        message: 'file or directory does not exist: branchy',
+        reason: null
+      })
+    });
+  });
+
+  const banner = page.locator(PANEL).locator('.jp-AiAssistantsPanel-error');
+  let menu = await openRowMenu(page, 'branchy');
+  await menu
+    .locator('.lm-Menu-item', { hasText: 'Show in File Browser' })
+    .first()
+    .click();
+
+  await expect.poll(() => missing).toBeGreaterThan(0);
+  await expect(page.locator('#filebrowser')).toBeVisible();
+  await expect(banner).toBeHidden();
+
+  lost = true;
+  menu = await openRowMenu(page, 'branchy');
+  await menu
+    .locator('.lm-Menu-item', { hasText: 'Show in File Browser' })
+    .first()
+    .click();
+
+  await expect.poll(() => read).toBeGreaterThan(0);
+  await expect(banner).toHaveText(
+    'Could not open the project folder - try again. No connection to the server'
+  );
+  await expect(banner).toBeVisible();
+});
+
+test('DEF-PANE-420-POST-PAGE - the Launcher tile names a lost connection when only the launch POST gets a page', async ({
+  page
+}) => {
+  await page.goto();
+
+  // Only the sibling's launch request is answered here; every other request
+  // reaches the server, so the sibling's check of the running terminals
+  // answers.
+  const lost = 'No connection to the server';
+  const answers: Array<[string, number, string, string, string]> = [
+    [
+      'a 200 HTML page',
+      200,
+      'text/html',
+      '<!DOCTYPE html><html><body>Sign in</body></html>',
+      lost
+    ],
+    ['a 200 answer that is not JSON', 200, 'text/plain', 'Sign in', lost],
+    [
+      'a 530 HTML page',
+      530,
+      'text/html',
+      '<!DOCTYPE html><html><body>Error 1033</body></html>',
+      lost
+    ],
+    [
+      "the sibling's 503 code, kept",
+      503,
+      'application/json',
+      '{"error":"terminal_service_unavailable"}',
+      'terminal_service_unavailable'
+    ],
+    [
+      "DEF-PANE-421-PLAIN-TEXT: Cloudflare's plain 530 body",
+      530,
+      'text/plain',
+      'error code: 1033',
+      lost
+    ],
+    [
+      'DEF-PANE-421-PLAIN-TEXT: a 530 page with no html tag',
+      530,
+      'text/html',
+      '<h1>Origin Unreachable</h1>',
+      lost
+    ],
+    [
+      'DEF-PANE-421-PLAIN-TEXT: a 503 JSON message, kept',
+      503,
+      'application/json',
+      '{"message":"Jupyter terminals are disabled on this server"}',
+      'Jupyter terminals are disabled on this server'
+    ]
+  ];
+  let answer = answers[0];
+  let posted = 0;
+  await page.route(
+    '**/jupyterlab-basic-terminal-extension/launch-terminal*',
+    async (route: any) => {
+      posted += 1;
+      const [, status, contentType, body] = answer;
+      await route.fulfill({ status, contentType, body });
+    }
+  );
+
+  const toast = page.locator('.jp-Notification-Toast-error');
+  for (answer of answers) {
+    const [step, , , , text] = answer;
+    await page.evaluate(() => {
+      const app = (window as any).jupyterapp;
+      for (const widget of Array.from(app.shell.widgets('main')) as any[]) {
+        widget.dispose();
+      }
+    });
+    const before = posted;
+    await page
+      .locator('.jp-LauncherCard[data-category="AI Assistants"]')
+      .filter({ hasText: 'Claude Code' })
+      .first()
+      .click();
+
+    await expect.poll(() => posted, step).toBe(before + 1);
+    await expect(toast, step).toHaveText(
+      `Could not open a terminal for this folder: ${text}`,
+      { timeout: 15000 }
+    );
+    // The toast closes after 4 s; the next step reads its own.
+    await expect(toast, step).toHaveCount(0, { timeout: 15000 });
+  }
+});
+
 test.describe('DEF-PANE-282 - a save made from another window', () => {
   // The server's copy, not Galata's in-page mock: the defect is two windows
   // sharing one settings file.

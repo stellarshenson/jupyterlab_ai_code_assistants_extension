@@ -76,7 +76,7 @@ export function isNetworkError(err: unknown): boolean {
   return err instanceof ServerConnection.NetworkError;
 }
 
-const NO_CONNECTION = 'No connection to the server';
+export const NO_CONNECTION = 'No connection to the server';
 
 /** The one error for "no answer from this extension's server". The panels
  * print its message, so the cause - a response or a failure - goes to the
@@ -98,19 +98,29 @@ function isGatewayStatus(status: number): boolean {
  * answer are no connection. A page is a JSON parse error, which JupyterLab's
  * services raise for a 200 answer that is not JSON and which keeps no
  * response, or a message holding a page's `<!doctype` or `<html` tag, as a
- * sibling extension builds from a body that is not JSON. A refusal carrying
+ * sibling extension builds from a body that is not JSON. A refusal below 502 carrying
  * its own message or code keeps it, from any server extension; `requestAPI`
- * never throws that default message, a parse error or such a tag. */
+ * never throws that default message, a parse error or such a tag. The
+ * basic-terminal sibling names an `undefined` terminal when a 200 page
+ * answered its launch request and its listing answered (DEF-PANE-420-POST-PAGE).
+ * A gateway status keeps only an error code or a JSON answer's reason: the
+ * sibling puts a body that is not JSON, such as Cloudflare's plain
+ * `error code: 1033`, into its message (DEF-PANE-421-PLAIN-TEXT). */
 export function errorMessage(err: unknown): string {
   if (
     isNetworkError(err) ||
     err instanceof SyntaxError ||
-    (err instanceof Error && /<(!doctype|html)\b/i.test(err.message)) ||
+    (err instanceof Error &&
+      /<(!doctype|html)\b|terminal "undefined" exited/i.test(err.message)) ||
     (err instanceof ServerConnection.ResponseError &&
       isGatewayStatus(err.response.status) &&
       (err.response.status === 424 ||
         err.message ===
-          `Invalid response: ${err.response.status} ${err.response.statusText}`))
+          `Invalid response: ${err.response.status} ${err.response.statusText}` ||
+        !(
+          /^[a-z][a-z0-9_]*$/.test(err.message) ||
+          /json/i.test(err.response.headers.get('content-type') ?? '')
+        )))
   ) {
     return NO_CONNECTION;
   }

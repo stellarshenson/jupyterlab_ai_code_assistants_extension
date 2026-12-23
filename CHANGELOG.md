@@ -2,6 +2,18 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.56] - 2026-12-23
+
+### Fixed
+
+- A lost connection - a failed request, a proxy or sign-in error page such as Cloudflare's 530, a gateway status of 502 and up, or JupyterHub's 424 for a stopped lab server - reads "No connection to the server" in every panel message instead of the page's source; a refusal by the server with its own reason keeps it, and a refusal with no words is named by its HTTP status
+- Clicking Refresh while the connection message shows asks the server at once, and an answer clears the message and lists the sessions; a request sent before that Refresh and failing after it no longer brings the message back
+- Open Terminal in the row menu and the Launcher terminal tile say "No connection to the server" for the same failures, including a 200 error page and a plain-text 530 body such as "error code: 1033"; known error codes such as terminal_service_unavailable keep their text
+- Show in File Browser reports a lost connection in the panel; a missing or hidden folder still opens the file browser with no message
+- Clean Up keeps its outcome and kept-session warning when the session list read after a successful removal fails
+- After Hide on the spinner dialog, the opened terminal stays behind the tab that was in front, also when JupyterLab has no current tab
+- A launched assistant starts at the size of the browser terminal on terminado 0.18.1 and 0.19.0, and a size the browser sends during the launch is no longer lost
+
 ## [1.3.54] - 2026-12-11
 
 ### Changed

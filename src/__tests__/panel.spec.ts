@@ -47,6 +47,7 @@ jest.mock('../core/request', () => ({
   isRequestTimeout: (err: any) => err?.name === 'RequestTimeoutError',
   isNetworkError: jest.requireActual('../core/request').isNetworkError,
   errorMessage: jest.requireActual('../core/request').errorMessage,
+  NO_CONNECTION: jest.requireActual('../core/request').NO_CONNECTION,
   isResponseStatus: (err: any, status: number) =>
     err?.response?.status === status,
   withQuery: (path: string) => path
@@ -1100,6 +1101,22 @@ describe("ACC-PANE-276-LAB-CONN - JupyterLab's own failed request says no connec
     );
   };
 
+  /** What the basic-terminal sibling's requestAPI throws for a refusal: the
+   * JSON answer's message or code, or the body itself when it is not JSON. */
+  const sibling = (
+    status: number,
+    contentType: string,
+    message: string
+  ): Error =>
+    new ServerConnection.ResponseError(
+      {
+        status,
+        statusText: '',
+        headers: new Map([['content-type', contentType]])
+      } as unknown as Response,
+      message
+    );
+
   /** What `requestAPI` itself throws for a refusal of this server. */
   const refusal = (status: number, body: string): Promise<Error> => {
     jest.spyOn(ServerConnection, 'makeRequest').mockResolvedValue({
@@ -1209,6 +1226,45 @@ describe("ACC-PANE-276-LAB-CONN - JupyterLab's own failed request says no connec
           'invalid_cwd: /srv/html/a<b'
         ),
       'invalid_cwd: /srv/html/a<b'
+    ],
+    [
+      "DEF-PANE-420-POST-PAGE: the sibling's sentence for a launch answer with no terminal name as no connection",
+      // A 200 page answers only the launch POST: the sibling reads no
+      // terminal name off it, and its listing of the running terminals
+      // answers.
+      async () =>
+        new Error(
+          'basic-terminal:launch: terminal "undefined" exited before it could be displayed'
+        ),
+      'No connection to the server'
+    ],
+    [
+      "DEF-PANE-420-POST-PAGE: the sibling's sentence for a named terminal that exited, kept",
+      async () =>
+        new Error(
+          'basic-terminal:launch: terminal "1" exited before it could be displayed'
+        ),
+      'basic-terminal:launch: terminal "1" exited before it could be displayed'
+    ],
+    [
+      "DEF-PANE-421-PLAIN-TEXT: Cloudflare's plain 530 body in the sibling's message as no connection",
+      async () => sibling(530, 'text/plain; charset=UTF-8', 'error code: 1033'),
+      'No connection to the server'
+    ],
+    [
+      "DEF-PANE-421-PLAIN-TEXT: a 530 page with no html tag in the sibling's message as no connection",
+      async () => sibling(530, 'text/html', '<h1>Origin Unreachable</h1>'),
+      'No connection to the server'
+    ],
+    [
+      'DEF-PANE-421-PLAIN-TEXT: a 503 reason the sibling read from a JSON answer, kept',
+      async () =>
+        sibling(
+          503,
+          'application/json',
+          'Jupyter terminals are disabled on this server'
+        ),
+      'Jupyter terminals are disabled on this server'
     ]
   ])('the Launcher terminal tile prints %s', async (_case, error, text) => {
     const errored = jest
@@ -1282,6 +1338,92 @@ describe("ACC-PANE-276-LAB-CONN - JupyterLab's own failed request says no connec
     ]
   ])("keeps requestAPI's %s", async (_case, error, text) => {
     expect(errorMessage(await error())).toBe(text);
+  });
+});
+
+describe('DEF-PANE-419-FB-OUTAGE - Show in File Browser names a lost connection', () => {
+  let get: jest.Mock;
+  let execute: jest.Mock;
+  let p: AssistantSessionsPanel;
+  const banner = (): string =>
+    p.node.querySelector('.jp-AiAssistantsPanel-error')!.textContent ?? '';
+  const show = (): Promise<unknown> =>
+    (p as any)._commands.execute(commandId('testbed', 'show-in-filebrowser'));
+
+  beforeEach(async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    get = jest.fn();
+    // JupyterLab 4.7's filebrowser:go-to-path reads the path, catches a
+    // failed read with a console warning, and resolves.
+    execute = jest.fn(async (id: string, args: { path: string }) => {
+      if (id === 'filebrowser:go-to-path') {
+        await get(args.path, { content: false }).catch((err: Error) =>
+          console.warn(`${id} failed to go to: ${args.path}`, err)
+        );
+      }
+    });
+    p = new AssistantSessionsPanel({
+      app: {
+        serviceManager: { serverSettings: {}, contents: { get } },
+        commands: { execute },
+        shell: { activateById: jest.fn() }
+      } as any,
+      descriptor: { ...DESCRIPTOR, iconName: 'testbed-fb-outage-panel-spec' },
+      rootDir: '/home/user'
+    });
+    await flush();
+    (p as any)._activeSession = session();
+  });
+
+  afterEach(() => p.dispose());
+
+  it('prints no connection when the folder read gets no answer', async () => {
+    get.mockRejectedValue(
+      new ServerConnection.NetworkError(new TypeError('Failed to fetch'))
+    );
+    await show();
+    await flush();
+    expect(banner()).toBe(
+      'Could not open the project folder - try again. No connection to the server'
+    );
+  });
+
+  it('moves the file browser and prints nothing when the folder read is refused', async () => {
+    get.mockRejectedValue(
+      await ServerConnection.ResponseError.create({
+        status: 404,
+        statusText: 'Not Found',
+        json: async () => ({ message: 'file or directory does not exist' })
+      } as unknown as Response)
+    );
+    await show();
+    await flush();
+    expect(execute).toHaveBeenCalledWith('filebrowser:go-to-path', {
+      path: 'proj'
+    });
+    expect(banner()).toBe('');
+  });
+
+  it('moves the file browser and prints nothing when the folder answers', async () => {
+    get.mockResolvedValue({ type: 'directory', path: 'proj' });
+    await show();
+    await flush();
+    expect(execute).toHaveBeenCalledWith('filebrowser:go-to-path', {
+      path: 'proj'
+    });
+    expect(banner()).toBe('');
+  });
+
+  it('keeps the outside-root warning', async () => {
+    const warn = jest.spyOn(Notification, 'warning').mockReturnValue('' as any);
+    (p as any)._activeSession = session({ project_path: '/elsewhere/proj' });
+    await show();
+    expect(String(warn.mock.calls[0][0])).toBe(
+      'Folder is outside the JupyterLab root - the file browser cannot show it.'
+    );
+    expect(get).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
   });
 });
 

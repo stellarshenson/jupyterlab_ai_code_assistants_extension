@@ -53,6 +53,7 @@ import {
 import { showManageSessionsPopup } from './popup';
 import { LOG_PREFIX } from './registry';
 import {
+  NO_CONNECTION,
   errorMessage,
   isNetworkError,
   isRequestTimeout,
@@ -2758,8 +2759,18 @@ export class AssistantSessionsPanel extends Widget {
           );
           return;
         }
-        this._app.commands
-          .execute('filebrowser:go-to-path', { path: rel })
+        // JupyterLab's go-to-path catches a failed read of the folder and
+        // only logs it, so the folder is read here first (DEF-PANE-419-FB-OUTAGE).
+        this._app.serviceManager.contents
+          .get(rel, { content: false })
+          .catch(err => {
+            if (errorMessage(err) === NO_CONNECTION) {
+              throw err;
+            }
+          })
+          .then(() =>
+            this._app.commands.execute('filebrowser:go-to-path', { path: rel })
+          )
           .catch(err =>
             this._showActionError(
               'Could not open the project folder - try again.',

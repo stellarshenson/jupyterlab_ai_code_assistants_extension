@@ -2186,6 +2186,34 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - root-cause: 2026-12-21T11:01:55Z @kj the Launcher is added while the spinner dialog is up; Dialog _evtFocus (apputils dialog.js:411-417) stops its activation focus, so the shell never makes it current
   - log: 2026-12-21T11:01:55Z @kj added
   - log: 2026-12-23T11:45:40Z @kj closed
+- [x] `DEF-PANE-419-FB-OUTAGE` **Show in File Browser silent in an outage** - MEDIUM; row menu Show in File Browser during a lost connection shows no panel message; cause unknown, likely filebrowser:go-to-path does not reject or JupyterLab shows its own dialog; expected: "No connection to the server" as ACC-PANE-271-CONN-TEXT
+  - root-cause: 2026-12-23T15:22:01Z @kj JupyterLab 4.7.0 filebrowser:go-to-path catches the failed contents read, logs console.warn and resolves, so the panel catch never ran
+  - evidence: show-in-filebrowser reads the folder (contents.get content:false) first; no answer prints "No connection to the server", any other failed read runs go-to-path as before (owner "Connection only"); Jest DEF-PANE-419 describe, Galata DEF-PANE-419-FB-OUTAGE 5/5; Jest 521, pytest 612, Galata 128/128; review gaps round 1 SHIP
+  - repro: stop the server answer (route abort), click Show in File Browser on a row; no panel message
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-23T11:58:48Z @kj added
+  - log: 2026-12-23T15:22:01Z @kj closed
+- [x] `DEF-PANE-420-POST-PAGE` **Launcher prints sibling text for a launch page** - MEDIUM; Launcher terminal tile: when only the launch POST gets an error page and the reads answer, the panel prints the sibling extension's own text, not "No connection to the server"; reproduce first; expected per ACC-PANE-276-LAB-CONN
+  - root-cause: 2026-12-23T15:22:02Z @kj the sibling returns a 200 non-JSON body as a string, so terminal_name is undefined and it throws a plain Error naming terminal "undefined"; errorMessage kept that text
+  - evidence: errorMessage maps the sibling sentence terminal "undefined" exited (a 200 page answered its launch POST) to "No connection to the server"; Jest Launcher rows, Galata DEF-PANE-420-POST-PAGE steps 200 HTML, 200 non-JSON, 530 HTML on the real sibling 1.0.16; Galata 128/128; review gaps round 1 SHIP
+  - repro: Launcher tile with the launch POST answered by a 530 HTML page, other requests normal; read the panel message
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-23T11:58:54Z @kj added
+  - log: 2026-12-23T15:22:01Z @kj closed
+- [x] `DEF-PANE-421-PLAIN-TEXT` **Launcher prints a plain-text 530 body** - MEDIUM; Launcher terminal tile: a 530 answer to the launch POST whose body has no HTML tag (Cloudflare "error code: 1033") prints that body; expected "No connection to the server" per ACC-PANE-276-LAB-CONN; known codes such as terminal_service_unavailable keep their text
+  - evidence: errorMessage gateway clause (502 and up) keeps only an error code (/^[a-z][a-z0-9_]*$/) or a JSON-typed answer; "error code: 1033" and "<h1>Origin Unreachable</h1>" print no connection, terminal_service_unavailable and own codes kept; Jest rows, Galata DEF-PANE-420-POST-PAGE steps; Galata 128/128; review gaps round 1 SHIP
+  - related: DEF-PANE-420-POST-PAGE
+  - repro: Launcher tile with the launch POST answered by 530 and body "error code: 1033"; read the panel message
+  - test-tags: UNIT, FUNCTIONAL
+  - root-cause: 2026-12-23T13:08:21Z @kj the sibling puts the body into its ResponseError message; errorMessage keeps a 502-and-up message that is not a page or a JupyterLab default text
+  - log: 2026-12-23T13:08:21Z @kj added
+  - log: 2026-12-23T15:22:02Z @kj closed
+- [-] `DEF-PANE-422-RETRY-BANNER` **Banner stays after a successful retry** - MINOR; Show in File Browser or Open Terminal retried after the connection is back: the action works, but its earlier failure line stays until the next listing (30 s poll, socket reopen or Refresh); only a successful _fetch clears the banner (panel.ts:769)
+  - repro: abort the contents request, click Show in File Browser, restore it, click again; the folder opens and the line stays
+  - test-tags: MANUAL
+  - root-cause: 2026-12-23T14:52:03Z @kj banner model of ACC-PANE-274: only a successful listing calls _setInlineError(null); one-shot actions never clear it
+  - log: 2026-12-23T14:52:03Z @kj added
+  - log: 2026-12-23T14:52:08Z @kj rejected: owner ruling 2026-12-23 "File as MINOR": the banner model of ACC-PANE-274 is kept; only a listing clears the line, at most 30 s; review gaps round 1 SHIP
 
 ## Colour store `COLO`
 

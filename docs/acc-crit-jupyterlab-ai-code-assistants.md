@@ -827,6 +827,7 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
   - related: ACC-PANE-271-CONN-TEXT - the same message for this extension's own requests
   - test: abort the terminals request, then click Open Terminal on a row; read the panel message
   - test-tags: UNIT, FUNCTIONAL
+  - mechanism: 2026-12-23T15:22:03Z @kj at 502 and up errorMessage keeps a message only when it is an error code or came in a JSON answer; any other text, and the sibling sentence naming terminal "undefined", prints "No connection to the server"
   - mechanism: 2026-12-23T11:45:35Z @kj request.ts errorMessage names as no connection JupyterLab's NetworkError, a JSON parse error (200 not JSON), a message holding <!doctype or <html, the hub's 424, and JupyterLab's default 502-and-up message; other refusals keep their message or code; _showActionError and _notifyLaunchError print it
   - mechanism: 2026-12-21T18:15:06Z @kj request.ts errorMessage names JupyterLab's NetworkError, a gateway page and the hub's 424 as no connection, not a requestAPI error or a refusal with its own message or code; _showActionError and _notifyLaunchError print it
   - mechanism: 2026-12-21T17:43:57Z @kj one check in request.ts names JupyterLab's NetworkError and a ResponseError of 424 or 502 and up as no connection; the panel's shared action-error paths print that text
@@ -839,6 +840,7 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
   - log: 2026-12-23T09:58:15Z @kj owner ruling 2026-12-23 "Yes, widen it": fresh review deferred question; adds a 200 non-JSON answer and an HTML page as the failure message
   - log: 2026-12-23T11:45:35Z @kj mechanism overridden; reason: campaign close: run 10 widened the check
   - log: 2026-12-23T11:45:38Z @kj closed
+  - log: 2026-12-23T15:22:03Z @kj mechanism overridden; reason: DEF-PANE-421 gateway rule, review gaps round 1
 
 ## Sessions `SESS`
 

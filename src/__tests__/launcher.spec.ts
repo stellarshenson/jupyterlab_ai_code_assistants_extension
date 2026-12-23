@@ -38,6 +38,8 @@ jest.mock('../core/request', () => ({
   // Shape-based rather than `instanceof`, so a test can hand the panel the
   // refusal a route answers with without building a real `Response`.
   isRequestTimeout: (err: any) => err?.name === 'RequestTimeoutError',
+  isNetworkError: () => false,
+  errorMessage: jest.requireActual('../core/request').errorMessage,
   isResponseStatus: (err: any, status: number) =>
     err?.response?.status === status,
   withQuery: (path: string) => path,
@@ -196,7 +198,10 @@ function harness(
       }
     },
     commands,
-    shell: { activateById: (id: string) => activated.push(id) }
+    shell: {
+      activateById: (id: string) => activated.push(id),
+      widgets: () => [].values()
+    }
   } as any;
   const panel = new AssistantSessionsPanel({
     app,

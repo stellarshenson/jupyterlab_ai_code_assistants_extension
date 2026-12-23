@@ -188,9 +188,9 @@ describe('requestAPI with a caller-supplied signal', () => {
     controller.abort();
     const error = await result;
 
-    // The caller's own cancellation is not this helper's timeout. It keeps the
-    // pre-existing `NetworkError` wrapping - deliberately unchanged, because
-    // the caller holds the controller and reads `signal.aborted` to tell its
+    // The caller's own cancellation is not this helper's timeout. It is a
+    // `NetworkError` like any request that brought no answer, because the
+    // caller holds the controller and reads `signal.aborted` to tell its
     // own cancellation from a server that died mid-call.
     expect(isRequestTimeout(error)).toBe(false);
     expect(error).toBeInstanceOf(ServerConnection.NetworkError);
@@ -207,51 +207,108 @@ describe('requestAPI with a caller-supplied signal', () => {
   });
 });
 
-describe('requestAPI on a body it cannot parse', () => {
-  it('refuses a 200 that is not JSON instead of returning the raw string', async () => {
-    // DEF-118: every handler in `core/routes.py` finishes `json.dumps`, so a
-    // 200 this helper cannot parse came from something in front of the server.
-    // Returned as data, `status.providers` read `undefined` and every panel
-    // undocked; thrown, the probe FAILS and the last roster stands (DEF-132).
-    makeRequest.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () =>
-        '<!doctype html><html><head><title>Sign in</title></head><body>SSO</body></html>'
-    } as unknown as Response);
+describe('requestAPI when no answer from this server arrives, and when one refuses', () => {
+  const PAGE = '<!doctype html><html><body>Tunnel error</body></html>';
 
-    await expect(requestAPI('status', SETTINGS)).rejects.toThrow(
-      /was not JSON/
-    );
-  });
+  function answer(status: number, body: string): Response {
+    return {
+      ok: status < 400,
+      status,
+      text: async () => body
+    } as unknown as Response;
+  }
+
+  // DEF-118: every handler in `core/routes.py` finishes `json.dumps`, so a 200
+  // that is not JSON came from something in front of the server. Returned as
+  // data, `status.providers` read `undefined` and every panel undocked; thrown,
+  // the probe FAILS and the last roster stands (DEF-132).
+  it.each<[string, () => Promise<Response>]>([
+    [
+      'a rejected request',
+      () => Promise.reject(new TypeError('Failed to fetch'))
+    ],
+    [
+      'a body that fails while it is read',
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          text: () => Promise.reject(new TypeError('network error'))
+        }) as unknown as Response
+    ],
+    ['a 200 page', async () => answer(200, PAGE)],
+    ['a 530 page', async () => answer(530, PAGE)],
+    ['an empty 502', async () => answer(502, '')],
+    ["a hub's 503", async () => answer(503, '{"message":"Not running"}')],
+    [
+      "DEF-PANE-408-HUB-STOPPED - the hub's 424 for a stopped lab server",
+      async () =>
+        answer(
+          424,
+          JSON.stringify({
+            message:
+              'JupyterHub server no longer running at /user/someone/api/sessions.' +
+              ' Restart the server at http://localhost:8000/hub/spawn/someone'
+          })
+        )
+    ]
+  ])(
+    'ACC-PANE-271-CONN-TEXT - %s is no connection to the server',
+    async (_case, respond) => {
+      makeRequest.mockImplementation(respond);
+
+      const error = await capture(requestAPI('status', SETTINGS));
+
+      expect(error).toBeInstanceOf(ServerConnection.NetworkError);
+      expect((error as Error).message).toBe('No connection to the server');
+    }
+  );
 
   it('still resolves an empty 200 body to the empty string', async () => {
     // The `data.length > 0` guard is untouched: a 204-shaped answer is not a
     // parse failure and must not become one.
-    makeRequest.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () => ''
-    } as unknown as Response);
+    makeRequest.mockResolvedValue(answer(200, ''));
 
     await expect(requestAPI('status', SETTINGS)).resolves.toBe('');
   });
 
-  it('keeps a refused non-JSON body a ResponseError', async () => {
-    // The refusal side is the DEF-116 case - a proxy error page - and it must
-    // keep carrying the body as the `ResponseError` message rather than
-    // becoming the new error.
-    makeRequest.mockResolvedValue({
-      ok: false,
-      status: 502,
-      text: async () => '<html>bad gateway</html>'
-    } as unknown as Response);
+  it.each([
+    [404, PAGE],
+    [500, '{"reason":"unknown"}']
+  ])(
+    'ACC-PANE-272-NO-SOURCE - a refused %i without a message or error field is named by its status',
+    async (status, body) => {
+      // The panel prints this message, so the page source must not be it.
+      makeRequest.mockResolvedValue(answer(status, body));
 
-    const error = await capture(requestAPI('status', SETTINGS));
+      const error = await capture(requestAPI('status', SETTINGS));
 
-    expect(error).toBeInstanceOf(ServerConnection.ResponseError);
-    expect((error as Error).message).toContain('bad gateway');
-  });
+      expect(error).toBeInstanceOf(ServerConnection.ResponseError);
+      expect((error as Error).message).toBe(`HTTP ${status}`);
+    }
+  );
+
+  it.each([
+    [503, { error: 'cli_not_found' }, 'cli_not_found'],
+    [502, { error: 'callback_unreachable' }, 'callback_unreachable'],
+    [424, { error: 'some_code' }, 'some_code'],
+    [409, { message: 'Run the setup.' }, 'Run the setup.'],
+    [
+      409,
+      { error: 'launch_refused', message: 'Run the setup.' },
+      'Run the setup.'
+    ]
+  ])(
+    'ACC-PANE-273-READ-REFUSED - a %i keeps the text of the JSON refusal %j',
+    async (status, body, message) => {
+      makeRequest.mockResolvedValue(answer(status, JSON.stringify(body)));
+
+      const error = await capture(requestAPI('status', SETTINGS));
+
+      expect(error).toBeInstanceOf(ServerConnection.ResponseError);
+      expect((error as Error).message).toBe(message);
+    }
+  );
 });
 
 describe('requestAPI names its window', () => {

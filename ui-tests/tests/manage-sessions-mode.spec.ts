@@ -90,14 +90,25 @@ function panelRow(page: any) {
     .first();
 }
 
-/** Right-click the branchy row and return its context menu. */
-async function openBranchyMenu(page: any) {
+/** Right-click the branchy row and return its context menu once it holds the
+ * `parent` submenu. A menu opened before the branch listing answered within
+ * the panel's 800 ms budget has no branch submenus, and the listing that
+ * missed it is kept for the next open, so the menu is closed and opened
+ * again, at most 3 times (DEF-GUARD-413-BRANCH-MENU). */
+async function openBranchyMenu(page: any, parent: RegExp) {
   const row = panelRow(page);
   await expect(row).toBeVisible({ timeout: 15000 });
-  await row.click({ button: 'right' });
   const menu = page.locator(MENU).first();
-  await expect(menu).toBeVisible({ timeout: 15000 });
-  return menu;
+  const label = menu.locator('.lm-Menu-itemLabel', { hasText: parent });
+  for (let opens = 1; ; opens++) {
+    await row.click({ button: 'right' });
+    await expect(menu).toBeVisible({ timeout: 15000 });
+    if (opens === 3 || (await label.count()) > 0) {
+      return menu;
+    }
+    await menu.press('Escape');
+    await expect(menu).toBeHidden();
+  }
 }
 
 /**
@@ -107,7 +118,7 @@ async function openBranchyMenu(page: any) {
  * from that submenu alone - never by scanning every menu on screen.
  */
 async function openManageSessions(page: any, parent: RegExp) {
-  const menu = await openBranchyMenu(page);
+  const menu = await openBranchyMenu(page, parent);
   await menu.locator('.lm-Menu-itemLabel', { hasText: parent }).hover();
   const submenu = page.locator('.lm-Menu').last();
   const item = submenu.locator('.lm-Menu-item[data-type="command"]', {

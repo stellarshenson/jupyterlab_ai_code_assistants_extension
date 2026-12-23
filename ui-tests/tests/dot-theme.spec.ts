@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { expect, test } from '@jupyterlab/galata';
-import type { Locator } from '@playwright/test';
+import type { IJupyterLabPageFixture } from '@jupyterlab/galata';
 
 import { openPanelTab, panelId, waitForApplication } from './shared';
 
@@ -60,33 +60,50 @@ const shotPath = (name: string): string =>
  * plus the name text's left edge and baseline inside the row. Two zero-width
  * probes in the name text give the baseline (a zero-height inline-block sits
  * on it) and the x-height (a 1ex-high one); both are removed again
- * (ACC-PANE-269-DOT-CENTRE). */
+ * (ACC-PANE-269-DOT-CENTRE).
+ *
+ * The dot is looked up in the same evaluate as the reading, and `live` strips
+ * the remote class before the reading and adds it back after: a redraw
+ * between two round trips would hand the reading a detached element, or a
+ * new one with the class back (DEF-GUARD-414-THEME-REDRAW). */
 const dotOffset = async (
-  dot: Locator
+  page: IJupyterLabPageFixture,
+  selector: string,
+  live: boolean
 ): Promise<{ text: number; row: number; name: number[] }> =>
-  await dot.evaluate(el => {
-    const row = el.closest('.jp-AiAssistantsPanel-row')!;
-    const text = row.querySelector('.jp-AiAssistantsPanel-nameText')!;
-    const rowBox = row.getBoundingClientRect();
-    const nameBox = text.getBoundingClientRect();
-    const probe = (height: string): DOMRect => {
-      const span = document.createElement('span');
-      span.style.cssText = `display:inline-block;width:0;height:${height}`;
-      text.appendChild(span);
-      const box = span.getBoundingClientRect();
-      span.remove();
-      return box;
-    };
-    const baseline = probe('0').bottom;
-    const exHeight = probe('1ex').height;
-    const svg = el.querySelector('svg')!.getBoundingClientRect();
-    const centre = svg.top + svg.height / 2;
-    return {
-      text: centre - (baseline - exHeight / 2),
-      row: centre - (rowBox.top + rowBox.height / 2),
-      name: [nameBox.left - rowBox.left, baseline - rowBox.top]
-    };
-  });
+  await page.evaluate(
+    ({ selector, live, remote }) => {
+      const el = document.querySelector(selector)!;
+      if (live) {
+        el.classList.remove(remote);
+      }
+      const row = el.closest('.jp-AiAssistantsPanel-row')!;
+      const text = row.querySelector('.jp-AiAssistantsPanel-nameText')!;
+      const rowBox = row.getBoundingClientRect();
+      const nameBox = text.getBoundingClientRect();
+      const probe = (height: string): DOMRect => {
+        const span = document.createElement('span');
+        span.style.cssText = `display:inline-block;width:0;height:${height}`;
+        text.appendChild(span);
+        const box = span.getBoundingClientRect();
+        span.remove();
+        return box;
+      };
+      const baseline = probe('0').bottom;
+      const exHeight = probe('1ex').height;
+      const svg = el.querySelector('svg')!.getBoundingClientRect();
+      const centre = svg.top + svg.height / 2;
+      if (live) {
+        el.classList.add(remote);
+      }
+      return {
+        text: centre - (baseline - exHeight / 2),
+        row: centre - (rowBox.top + rowBox.height / 2),
+        name: [nameBox.left - rowBox.left, baseline - rowBox.top]
+      };
+    },
+    { selector, live, remote: REMOTE }
+  );
 
 test('the remote-control dot is the brand colour with no halo, and the live dot keeps its green glow', async ({
   page
@@ -222,6 +239,36 @@ test('ACC-PANE-269-DOT-CENTRE - the remote dot is on the row centre and the live
   await expect(dot).toHaveClass(/jp-AiAssistantsPanel-dotRemote/, {
     timeout: 30000
   });
+  // The row's identity across a redraw, for the page-side reads below.
+  const dotSelector = `${PANEL} .jp-AiAssistantsPanel-row[data-encoded-path="${await row.getAttribute('data-encoded-path')}"] ${DOT}`;
+
+  // Every theme load hides and shows the app (apputils thememanager.js), and
+  // the show refreshes this panel, which redraws every row when the listing
+  // answers and none when it fails. The Refresh button spins until then, so
+  // each step waits for that spin, watched from before the step, to end
+  // (DEF-GUARD-414-THEME-REDRAW).
+  const refresh = panel.locator('button[title="Refresh"]');
+  const settle = async (step: () => Promise<unknown>) => {
+    await expect(refresh).not.toHaveClass(/jp-mod-spinning/);
+    const spin = await refresh.evaluateHandle(button => ({
+      done: new Promise<void>(resolve => {
+        new MutationObserver((records, observer) => {
+          if (
+            records.some(r => r.oldValue?.includes('jp-mod-spinning')) &&
+            !button.classList.contains('jp-mod-spinning')
+          ) {
+            observer.disconnect();
+            resolve();
+          }
+        }).observe(button, {
+          attributeFilter: ['class'],
+          attributeOldValue: true
+        });
+      })
+    }));
+    await step();
+    await spin.evaluate(s => s.done);
+  };
 
   const uiFontSize = async () =>
     parseFloat(
@@ -231,13 +278,27 @@ test('ACC-PANE-269-DOT-CENTRE - the remote dot is on the row centre and the live
         )
       )
     );
-  const crop = async (name: string) => {
-    const box = (await dot.boundingBox())!;
-    const rowBox = (await row.boundingBox())!;
-    await page.screenshot({
-      path: shotPath(name),
-      clip: { x: box.x - 4, y: rowBox.y, width: 48, height: rowBox.height }
-    });
+  // Both boxes in one evaluate, for the reason dotOffset gives; `live` keeps
+  // the remote class off for the screenshot.
+  const crop = async (name: string, live: boolean) => {
+    const clip = await page.evaluate(
+      ({ selector, live, remote }) => {
+        const el = document.querySelector(selector)!;
+        if (live) {
+          el.classList.remove(remote);
+        }
+        const box = el.getBoundingClientRect();
+        const rowBox = el
+          .closest('.jp-AiAssistantsPanel-row')!
+          .getBoundingClientRect();
+        return { x: box.x - 4, y: rowBox.y, width: 48, height: rowBox.height };
+      },
+      { selector: dotSelector, live, remote: REMOTE }
+    );
+    await page.screenshot({ path: shotPath(name), clip });
+    if (live) {
+      await dot.evaluate((el, cls) => el.classList.add(cls), REMOTE);
+    }
   };
 
   const results: Record<string, { text: number; row: number; name: number[] }> =
@@ -245,27 +306,27 @@ test('ACC-PANE-269-DOT-CENTRE - the remote dot is on the row centre and the live
   for (const step of [0, 2]) {
     for (let i = 0; i < step; i++) {
       const before = await uiFontSize();
-      await page.evaluate(async () => {
-        await (window as any).jupyterapp.commands.execute(
-          'apputils:incr-font-size',
-          { key: 'ui-font-size1' }
-        );
-      });
+      await settle(() =>
+        page.evaluate(async () => {
+          await (window as any).jupyterapp.commands.execute(
+            'apputils:incr-font-size',
+            { key: 'ui-font-size1' }
+          );
+        })
+      );
       await expect.poll(uiFontSize).toBe(before + 1);
     }
     for (const theme of ['JupyterLab Dark', 'JupyterLab Light']) {
-      await page.theme.setTheme(theme);
+      await settle(() => page.theme.setTheme(theme));
       const at = `${theme} ${await uiFontSize()}px`;
-      results[`remote ${at}`] = await dotOffset(dot);
+      results[`remote ${at}`] = await dotOffset(page, dotSelector, false);
       if (step === 0) {
-        await crop(`align-remote-${theme.split(' ')[1].toLowerCase()}`);
+        await crop(`align-remote-${theme.split(' ')[1].toLowerCase()}`, false);
       }
-      await dot.evaluate((el, cls) => el.classList.remove(cls), REMOTE);
-      results[`live ${at}`] = await dotOffset(dot);
+      results[`live ${at}`] = await dotOffset(page, dotSelector, true);
       if (step === 0) {
-        await crop(`align-live-${theme.split(' ')[1].toLowerCase()}`);
+        await crop(`align-live-${theme.split(' ')[1].toLowerCase()}`, true);
       }
-      await dot.evaluate((el, cls) => el.classList.add(cls), REMOTE);
     }
   }
   console.log(`ACC-PANE-269-DOT-CENTRE ${JSON.stringify(results)}`);

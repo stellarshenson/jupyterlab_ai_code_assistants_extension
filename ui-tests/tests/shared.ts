@@ -85,6 +85,17 @@ export const waitForApplication = async (
         .locator(tabSelector(provider.id))
         .waitFor({ state: 'attached', timeout: DOCK_TIMEOUT });
     }
+    // JupyterLab adds its default Launcher only after the file browser's
+    // first listing and activates it a frame later. Added after a spec has
+    // begun, it takes the focus from what the spec acts on, and added while
+    // a dialog is up it is never made current (DEF-GUARD-411-LAUNCHER-WAIT).
+    // Wait until the main area has a current widget: the default Launcher on
+    // a fresh page, a new default Launcher after a reload.
+    await page.waitForFunction(
+      () => (window as any).jupyterapp.shell.currentWidget !== null,
+      undefined,
+      { timeout: DOCK_TIMEOUT }
+    );
   };
   await use(waitIsReady);
 };

@@ -784,6 +784,61 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
   - log: 2026-12-11T09:54:53Z @kj edited test "Jest panel.spec.ts: gives the dot span a row-height line box and its svg vertical-align middle; Galata dot-theme.spec.ts: the status dot is centred on the name text at both themes and font sizes" -> "Jest panel.spec.ts: keeps the shared dot rule on the text middle and gives the remote dot an 8px flex box; Galata dot-theme.spec.ts: ACC-PANE-269-DOT-CENTRE - the remote dot is on the row centre and the live dot on the name text at both themes and font sizes"
   - log: 2026-12-11T10:22:14Z @kj closed
   - log: 2026-12-11T10:24:35Z @kj edited evidence "1.3.53: Galata dot-theme.spec.ts ACC-PANE-269 test 0.0 px in 8 of 8 cases (remote dot on the row centre, live dot on the text middle, dark and light, 13 and 15 px); Jest panel.spec.ts rule test; both red on 1.3.49; Galata 123, Jest 473, pytest 608 passed; reviews wf_57480537-74d, wf_8cbae060-62d SHIP" -> "1.3.53: Galata dot-theme.spec.ts ACC-PANE-269-DOT-CENTRE test 0.0 px in 8 of 8 cases (remote dot on the row centre, live dot on the text middle, dark and light, 13 and 15 px); Jest panel.spec.ts rule test; both red on 1.3.49; Galata 123, Jest 473, pytest 608 passed; reviews wf_57480537-74d, wf_8cbae060-62d SHIP"
+- [x] `ACC-PANE-271-CONN-TEXT` **Connection problem has its own message** - HIGH; when no answer from the Jupyter server arrives - the request fails, or a proxy or sign-in page answers in its place - every panel message says "No connection to the server"; the banner reads "No connection to the server - retrying."
+  - evidence: request.spec.ts:256, panel.spec.ts:989, panel-regressions.spec.ts:766; 6 request rows red before (Received 'Failed to fetch', TypeError, Error or ResponseError); old-banner mutation reddens Galata. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run connection.js wf_30d9e5a1-f3e.
+  - mechanism: 2026-12-23T11:45:35Z @kj requestAPI throws one NetworkError, 'No connection to the server', for a failed request or body read, a 200 that is not JSON, and a refusal of 502 and up or the hub's 424 without the server's own error field; the panel prints it
+  - mechanism: 2026-12-20T19:31:04Z @kj requestAPI throws one NetworkError with that text for a failed request, a 200 that is not JSON, and a gateway status (502 and up) without the server own error field; the panel prints it
+  - related: ACC-PANE-46 - the inline error this message appears in, DEF-PANE-406-ERROR-PAGE - the page it replaces
+  - test: answer the sessions request with 530 and an HTML page, then abort it; read the banner each time
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-20T19:30:42Z @kj added
+  - log: 2026-12-20T19:30:59Z @kj owner 2026-12-20: "issues with connection must be reported different"
+  - log: 2026-12-23T11:45:35Z @kj mechanism overridden; reason: campaign close: run 10 widened the check
+  - log: 2026-12-23T11:45:36Z @kj closed
+- [x] `ACC-PANE-272-NO-SOURCE` **No page source in a panel message** - HIGH; no panel message contains the source of a page; a refused answer with no message and no error field is named by its HTTP status
+  - evidence: request.spec.ts:279, panel-regressions.spec.ts:766; mutation body as message reddens both request rows; the page-body mutation reddens the Galata step. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run connection.js wf_30d9e5a1-f3e.
+  - related: DEF-PANE-406-ERROR-PAGE
+  - test: send the sessions request to an address the server refuses with an HTML page; the banner holds HTTP 404 and no markup
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-20T19:30:43Z @kj added
+  - log: 2026-12-23T11:45:36Z @kj closed
+- [x] `ACC-PANE-273-READ-REFUSED` **Server refusal is not called a connection problem** - MEDIUM; when the server answers and refuses to list the sessions, the banner reads "Could not read the sessions - retrying." and the reason; a missing assistant program and a timeout keep their own messages
+  - evidence: request.spec.ts:302, panel.spec.ts:989, panel-regressions.spec.ts:766; banner red before, Received 'Could not reach the server - retrying. provider_disabled'; 424-always mutation reddens the 424 row. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run connection.js wf_30d9e5a1-f3e.
+  - test: refuse the listing with a JSON error; the banner names the reason and not the connection
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-20T19:30:44Z @kj added
+  - log: 2026-12-23T11:45:36Z @kj closed
+- [x] `ACC-PANE-274-REFRESH-CONN` **Refresh checks the connection** - HIGH; while the connection message shows, a click on Refresh asks the server at once; an answer removes the message and lists the sessions, no answer keeps the message
+  - evidence: panel.spec.ts:1005, panel-regressions.spec.ts:766; red before on the old text; mutations banner not cleared and Refresh without a request turn both red. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run connection.js wf_30d9e5a1-f3e.
+  - test: abort the sessions request, click Refresh, see the message; let the request through, click Refresh, see the message gone
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-20T19:30:45Z @kj added
+  - log: 2026-12-20T19:31:00Z @kj owner 2026-12-20: "click on refresh checks the connection and clears the connection problem if solved"
+  - log: 2026-12-23T11:45:37Z @kj closed
+- [x] `ACC-PANE-275-LATE-FAIL` **Edge: an older request fails after a good Refresh** - MEDIUM; a request sent before the Refresh that succeeded, and failing after it, does not bring the connection message back
+  - evidence: panel.spec.ts:1028 and panel.spec.ts:1046; :1028 red before, Expected '' Received the connection text; mutation j reddens :1046. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Runs connection.js wf_30d9e5a1-f3e, hub-cleanup.js wf_05a9e58f-573.
+  - related: DEF-PANE-407-LATE-ERROR
+  - test: hold a poll, click Refresh and let it succeed, then fail the held poll; the banner stays empty
+  - test-tags: UNIT
+  - log: 2026-12-20T19:30:46Z @kj added
+  - log: 2026-12-23T11:45:37Z @kj closed
+- [x] `ACC-PANE-276-LAB-CONN` **JupyterLab's own requests report a lost connection too** - HIGH; Open Terminal and the Launcher terminal tile say "No connection to the server" for no answer, a gateway page of 502 and up, the hub's 424, a 200 answer that is not JSON, or an HTML page as the failure message; a refusal's own message or code stays
+  - evidence: panel.spec.ts:1152, panel.spec.ts:1213, panel.spec.ts:1283, panel-regressions.spec.ts:835; red before: 2 of 14 Jest cases and the Galata 'a 200 HTML page' step. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run widen276.js wf_9a4e4f97-c55.
+  - related: ACC-PANE-271-CONN-TEXT - the same message for this extension's own requests
+  - test: abort the terminals request, then click Open Terminal on a row; read the panel message
+  - test-tags: UNIT, FUNCTIONAL
+  - mechanism: 2026-12-23T11:45:35Z @kj request.ts errorMessage names as no connection JupyterLab's NetworkError, a JSON parse error (200 not JSON), a message holding <!doctype or <html, the hub's 424, and JupyterLab's default 502-and-up message; other refusals keep their message or code; _showActionError and _notifyLaunchError print it
+  - mechanism: 2026-12-21T18:15:06Z @kj request.ts errorMessage names JupyterLab's NetworkError, a gateway page and the hub's 424 as no connection, not a requestAPI error or a refusal with its own message or code; _showActionError and _notifyLaunchError print it
+  - mechanism: 2026-12-21T17:43:57Z @kj one check in request.ts names JupyterLab's NetworkError and a ResponseError of 424 or 502 and up as no connection; the panel's shared action-error paths print that text
+  - log: 2026-12-21T17:43:57Z @kj added
+  - log: 2026-12-21T17:43:58Z @kj owner ruling 2026-12-21: widen the connection message to JupyterLab's own requests from the panel (review round 1 finding)
+  - log: 2026-12-21T18:15:04Z @kj amended text "Open Terminal and Show in File Browser in the row menu, and the Launcher terminal tile, say "No connection to the server" when JupyterLab's own request gets no answer, a gateway status of 502 and up, or the hub's 424; a refusal with a message below 502 keeps its message" -> "Open Terminal in the row menu and the Launcher terminal tile say "No connection to the server" when JupyterLab's own request gets no answer, a gateway page of 502 and up, or the hub's 424; a refusal carrying its own message or code keeps it"
+  - log: 2026-12-21T18:15:05Z @kj Show in File Browser dropped: JupyterLab 4.6.7 filebrowser:go-to-path catches the error and only logs a console warning, so the panel gets no error (run 5 verifier probe)
+  - log: 2026-12-21T18:15:06Z @kj mechanism overridden; reason: run 5 verifier: a sibling extension's 503 terminal_service_unavailable must keep its code
+  - log: 2026-12-23T09:58:15Z @kj amended text "Open Terminal in the row menu and the Launcher terminal tile say "No connection to the server" when JupyterLab's own request gets no answer, a gateway page of 502 and up, or the hub's 424; a refusal carrying its own message or code keeps it" -> "HIGH; Open Terminal and the Launcher terminal tile say "No connection to the server" for no answer, a gateway page of 502 and up, the hub's 424, a 200 answer that is not JSON, or an HTML page as the failure message; a refusal's own message or code stays"
+  - log: 2026-12-23T09:58:15Z @kj owner ruling 2026-12-23 "Yes, widen it": fresh review deferred question; adds a 200 non-JSON answer and an HTML page as the failure message
+  - log: 2026-12-23T11:45:35Z @kj mechanism overridden; reason: campaign close: run 10 widened the check
+  - log: 2026-12-23T11:45:38Z @kj closed
 
 ## Sessions `SESS`
 

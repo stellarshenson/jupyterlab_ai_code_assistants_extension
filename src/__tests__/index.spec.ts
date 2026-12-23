@@ -37,6 +37,8 @@ jest.mock('../core/request', () => ({
   requestAPI: jest.fn(),
   requestProvider: jest.fn(() => Promise.resolve({})),
   isRequestTimeout: () => false,
+  isNetworkError: () => false,
+  errorMessage: jest.requireActual('../core/request').errorMessage,
   isResponseStatus: () => false,
   withQuery: (path: string) => path
 }));

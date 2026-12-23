@@ -10,7 +10,7 @@ import pytest
 
 from jupyterlab_ai_code_assistants_extension.core import colour_store, registry, state
 from jupyterlab_ai_code_assistants_extension.providers import claude, codex
-from .test_routes import URL, present
+from .test_routes import URL, _FakePty, present
 
 
 def test_codex_fork_names_the_exact_child_without_starting_a_turn(monkeypatch):
@@ -223,7 +223,14 @@ async def test_codex_new_launch_carries_native_id(
     monkeypatch.setitem(
         jp_serverapp.web_app.settings,
         "terminal_manager",
-        type("Manager", (), {"create": staticmethod(create)})(),
+        type(
+            "Manager",
+            (),
+            {
+                "create": staticmethod(create),
+                "terminals": {"native-id-terminal": _FakePty()},
+            },
+        )(),
     )
     response = await jp_fetch(URL, "providers", "codex", route, method="POST",
                               body=json.dumps({"project_path": str(tmp_path)}))

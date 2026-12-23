@@ -53,6 +53,8 @@ import {
 import { showManageSessionsPopup } from './popup';
 import { LOG_PREFIX } from './registry';
 import {
+  errorMessage,
+  isNetworkError,
   isRequestTimeout,
   isResponseStatus,
   requestProvider,
@@ -682,7 +684,7 @@ export class AssistantSessionsPanel extends Widget {
   /** A polled or refreshed fetch failed. Only these two paths own a retry, so
    * only they may promise one. DEF-81: a client-side timeout means the server
    * was REACHED and did not answer in time, which is a different thing to
-   * report than a server that is gone. */
+   * report than no connection or a refusal. */
   private _showError(err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     this._logError(message);
@@ -691,9 +693,8 @@ export class AssistantSessionsPanel extends Widget {
     // binary is not on the PATH the Jupyter server runs with. Blaming the
     // server names the wrong cause - the panel is docked only because no
     // roster has arrived yet, and the roster is what removes it (DEF-132).
-    // The error code is matched as well as the status, because a 503 raised
-    // by a proxy or a stopped single-user server is NOT this: its body never
-    // parses to `{"error": "cli_not_found"}`, so it keeps the copy below.
+    // The error code is matched as well as the status, because a 503 with
+    // another code is NOT this.
     if (isResponseStatus(err, 503) && message === 'cli_not_found') {
       this._setInlineError(
         `\`${this._descriptor.cliBinary}\` was not found on the Jupyter ` +
@@ -702,9 +703,14 @@ export class AssistantSessionsPanel extends Widget {
       return;
     }
 
+    if (isNetworkError(err)) {
+      this._setInlineError('No connection to the server - retrying.');
+      return;
+    }
+
     const copy = isRequestTimeout(err)
       ? 'The server is not answering - retrying.'
-      : 'Could not reach the server - retrying.';
+      : 'Could not read the sessions - retrying.';
     this._setInlineError(`${copy} ${message}`);
   }
 
@@ -713,18 +719,17 @@ export class AssistantSessionsPanel extends Widget {
   private _showActionError(copy: string, err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     this._logError(message);
-    this._setInlineError(`${copy} ${message}`);
+    this._setInlineError(`${copy} ${errorMessage(err)}`);
   }
 
-  /** A launch failed. This cannot go to the inline banner: every launch path
-   * refetches in its `finally`, and a successful `_fetch` clears the banner -
+  /** A launch failed. This cannot go to the inline banner: most launch paths
+   * refetch after a failure, and a successful `_fetch` clears the banner -
    * so the message would be painted and wiped within the same tick, leaving
-   * the user with a flash. The banner's copy is wrong for this case anyway:
-   * the launch REACHED the server and was refused, and nothing retries it. */
+   * the user with a flash. */
   private _notifyLaunchError(copy: string, err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     this._logError(message);
-    Notification.error(`${copy}: ${message}`, { autoClose: 4000 });
+    Notification.error(`${copy}: ${errorMessage(err)}`, { autoClose: 4000 });
   }
 
   private _logError(message: string): void {
@@ -736,7 +741,8 @@ export class AssistantSessionsPanel extends Widget {
   /** `keepSame`: an answer equal to what is drawn leaves the rows in place. */
   private async _fetch(keepSame = false): Promise<void> {
     // This request's place in the order. Requests answer in any order, and an
-    // answer older than the one already drawn is dropped (DEF-PANE-344).
+    // answer or a failure older than the answer already drawn is dropped
+    // (DEF-PANE-344, DEF-PANE-407-LATE-ERROR).
     const request = ++this._fetchSent;
     // `cache: 'no-store'` so a manual refresh always re-reads the server's
     // view rather than a possibly stale browser-cached response.
@@ -745,8 +751,13 @@ export class AssistantSessionsPanel extends Widget {
       'sessions',
       this._serverSettings,
       { cache: 'no-store' }
-    );
-    if (request < this._fetchDrawn) {
+    ).catch(err => {
+      if (request < this._fetchDrawn) {
+        return null;
+      }
+      throw err;
+    });
+    if (data === null || request < this._fetchDrawn) {
       return;
     }
     this._fetchDrawn = request;
@@ -1166,7 +1177,8 @@ export class AssistantSessionsPanel extends Widget {
           `${title}. ${message.textContent ?? ''}`
         );
         this._branchCache = null;
-        await this._fetch();
+        // A failed read is not the cleanup's failure; the poll reports it.
+        await this._fetch().catch(() => undefined);
         return;
       }
       const data = await requestProvider<ICleanupResponse>(
@@ -1205,8 +1217,9 @@ export class AssistantSessionsPanel extends Widget {
       ]
         .filter(part => part)
         .join(' ');
-      // Refresh so the row's conversation count and menu label update.
-      await this._fetch();
+      // Refresh so the row's conversation count and menu label update. The
+      // removal is done, so a failed read does not change its outcome.
+      await this._fetch().catch(() => undefined);
     } catch (err) {
       bar.remove();
       message.classList.add('jp-AiAssistantsPanel-cleanupError');
@@ -1797,7 +1810,7 @@ export class AssistantSessionsPanel extends Widget {
     if ((err as Error)?.message === 'rename_failed') {
       return `${this._descriptor.label} would not store a name for this conversation.`;
     }
-    return `Rename failed: ${err}`;
+    return `Rename failed: ${err instanceof Error ? err.message : String(err)}`;
   }
 
   /** Make another conversation the row's current one. `click` is the number
@@ -1883,7 +1896,7 @@ export class AssistantSessionsPanel extends Widget {
       Notification.error(
         isResponseStatus(err, 404)
           ? 'That conversation no longer exists - the list has been refreshed.'
-          : `Switch failed: ${err}`,
+          : `Switch failed: ${err instanceof Error ? err.message : String(err)}`,
         { autoClose: 4000 }
       );
     } finally {
@@ -1923,7 +1936,8 @@ export class AssistantSessionsPanel extends Widget {
       }
       return result.removed_count;
     } catch (err) {
-      Notification.error(`Delete failed: ${String(err)}`, { autoClose: 4000 });
+      const message = err instanceof Error ? err.message : String(err);
+      Notification.error(`Delete failed: ${message}`, { autoClose: 4000 });
       return null;
     } finally {
       await this._fetch().catch(() => undefined);

@@ -20,6 +20,7 @@ from jupyterlab_ai_code_assistants_extension.core import registry, routes
 from jupyterlab_ai_code_assistants_extension.providers.gemini import gemini_home
 
 from .conftest import new_uuid, write_gemini_tree
+from .test_routes import _FakePty
 
 
 URL = "jupyterlab-ai-code-assistants-extension"
@@ -35,6 +36,7 @@ class _RecordingTerminalManager:
 
     def create(self, shell_command=None, cwd=None):
         self.created.append({"shell_command": shell_command, "cwd": cwd})
+        self.terminals["term-1"] = _FakePty()
         return {"name": "term-1"}
 
 

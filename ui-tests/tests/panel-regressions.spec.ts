@@ -484,7 +484,9 @@ test('DEF-55 - the cleanup dialog keeps a way out while the request is in flight
   const held = new Promise<void>(resolve => {
     release = resolve;
   });
-  await page.route('**/providers/claude/sessions', async (route: any) => {
+  // The `*` takes the `?<time>` cache buster the address ends in
+  // (DEF-GUARD-410-DEF55-HOLD).
+  await page.route('**/providers/claude/sessions*', async (route: any) => {
     if (route.request().method() !== 'DELETE') {
       await route.continue();
       return;
@@ -501,6 +503,13 @@ test('DEF-55 - the cleanup dialog keeps a way out while the request is in flight
 
   const dialog = page.locator('.jp-Dialog');
   await expect(dialog).toBeVisible({ timeout: 15000 });
+
+  // Confirm, so the removal is sent and held. Plain Remove means the branch
+  // list landed with no newer conversation, so one click removes
+  // (DEF-GUARD-410-DEF55-HOLD).
+  const accept = dialog.locator('.jp-Dialog-button.jp-mod-accept');
+  await expect(accept).toHaveText('Remove');
+  await accept.click();
 
   // The defect: the footer was hidden for the duration, so a request that
   // never returned left a modal with no keyboard or mouse way out.
@@ -752,6 +761,121 @@ test('DEF-125 - the PATH warning re-arms once the binary comes back', async ({
   // `reconcile` and the set still holds the id from the first absence, so the
   // last poll runs its full ten seconds at infos=1 - which is the user
   // silently losing the only signal that a panel went because its binary did.
+});
+
+test('ACC-PANE-271 to ACC-PANE-274 - the banner names a lost connection and a refusal apart, and Refresh clears it', async ({
+  page
+}) => {
+  await page.goto();
+  await openPanelTab(page, 'claude');
+
+  const panel = page.locator(PANEL);
+  const row = panel
+    .locator('.jp-AiAssistantsPanel-row', { hasText: WIDE_NAME })
+    .first();
+  await expect(row).toBeVisible({ timeout: 15000 });
+  const banner = panel.locator('.jp-AiAssistantsPanel-error');
+  const refresh = panel.getByTitle('Refresh', { exact: true });
+
+  // The server's own HTML 404. Without markup in it the NO-SOURCE step below
+  // proves nothing.
+  const refusal = new URL('/no-such-page', page.url()).href;
+  expect(await (await page.request.get(refusal)).text()).toContain('<html');
+
+  // No answer is invented: the list request fails, reaches the server, or is
+  // sent to another address of the same server.
+  const fails = (route: any) => route.abort();
+  const reaches = (route: any) => route.continue();
+  const sentTo = (url: string) => (route: any) => route.continue({ url });
+  const lost = 'No connection to the server - retrying.';
+  const steps: Array<[string, (route: any) => Promise<void>, string]> = [
+    ['ACC-PANE-271-CONN-TEXT: the request fails', fails, lost],
+    ['ACC-PANE-274-REFRESH-CONN: it fails again', fails, lost],
+    ['ACC-PANE-274-REFRESH-CONN: the server answers', reaches, ''],
+    [
+      'ACC-PANE-271-CONN-TEXT: a page answers 200 in place of the server',
+      sentTo(new URL('/lab', page.url()).href),
+      lost
+    ],
+    [
+      'ACC-PANE-272-NO-SOURCE, ACC-PANE-273-READ-REFUSED: the server refuses with a page',
+      sentTo(refusal),
+      'Could not read the sessions - retrying. HTTP 404'
+    ]
+  ];
+
+  let sent = 0;
+  let act = reaches;
+  await page.route(/\/providers\/claude\/sessions\?/, async (route: any) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue();
+      return;
+    }
+    sent += 1;
+    await act(route);
+  });
+
+  for (const [step, action, text] of steps) {
+    act = action;
+    const before = sent;
+    await refresh.click();
+    // The click's own request, and its end: the button stops turning only once
+    // the read has settled. All of it is seconds after the panel opened, so
+    // the 30 s poll has no part in it.
+    await expect
+      .poll(() => sent, 'ACC-PANE-274-REFRESH-CONN: a click asks the server')
+      .toBeGreaterThan(before);
+    await expect(refresh, step).not.toHaveClass(/jp-mod-spinning/);
+    await expect(banner, step).toHaveText(text);
+    await expect(banner, step).toBeVisible({ visible: text !== '' });
+    await expect(row, step).toBeVisible();
+  }
+});
+
+test("ACC-PANE-276-LAB-CONN - Open Terminal names a lost connection when JupyterLab's own request gets no answer", async ({
+  page
+}) => {
+  await page.goto();
+  await openPanelTab(page, 'claude');
+
+  // JupyterLab's request to start the terminal fails; no answer is invented.
+  // Then a sign-in page answers it with 200.
+  let posted = 0;
+  await page.route('**/api/terminals*', async (route: any) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    posted += 1;
+    if (posted === 1) {
+      await route.abort();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!DOCTYPE html><html><body>Sign in</body></html>'
+    });
+  });
+
+  const banner = page.locator(PANEL).locator('.jp-AiAssistantsPanel-error');
+  for (const answer of ['no answer', 'a 200 HTML page']) {
+    // An answered Refresh clears the banner, so each case is read afresh.
+    await page.locator(PANEL).getByTitle('Refresh', { exact: true }).click();
+    await expect(banner, answer).toHaveText('');
+    const before = posted;
+    const menu = await openRowMenu(page, 'branchy');
+    await menu
+      .locator('.lm-Menu-item', { hasText: 'Open Terminal' })
+      .first()
+      .click();
+
+    await expect.poll(() => posted, answer).toBe(before + 1);
+    await expect(banner, answer).toHaveText(
+      'Could not open a terminal for this session - try again. No connection to the server'
+    );
+    await expect(banner, answer).toBeVisible();
+  }
 });
 
 test.describe('DEF-PANE-282 - a save made from another window', () => {

@@ -64,53 +64,82 @@ _path_watcher = None
 # default is 24x80, so `c=80 >= 80` passes on the first iteration and nothing
 # ever waits.
 #
-# Strategy: the child marks its OWN pty 1x1, then polls until that is no longer
-# the size. 5 s timeout fallback so we still launch if no client ever connects.
-# After exec, bash is replaced by the assistant on the same pid - auto-close on
-# exit and the process-tree reuse filter still work.
+# Strategy: ``LaunchHandler`` marks the pty 1x1, writes one line to it and
+# arms a 5 s restore, once the spawn has returned; the child reads that line
+# first and then polls until the size is no longer 1x1. The restore is the
+# timeout fallback, so we still launch if no client ever connects. After exec,
+# bash is replaced by the assistant on the same pid - auto-close on exit and
+# the process-tree reuse filter still work.
 #
-# The timeout path RESTORES the size it marked over, because otherwise the
-# waiter produces the very outcome it exists to prevent: 50 idle iterations and
-# then an assistant exec'd into a 1x1 window, unusable and unrecoverable without
-# a resize the user has no reason to make (DEF-47). The same restore is what
-# saves a REAL attached client whose resize landed BEFORE the marking - nothing
-# will ever change the size again, so that client also runs out the 5 s - and
-# because the baseline is captured before the marking, what it gets back is the
-# browser's own size rather than a default. Worst case is now a stall into a
-# working terminal instead of a fast path into a broken one.
+# The restore gives a pty that is still 1x1 terminado's 24x80 spawn size back,
+# because otherwise the waiter produces the very outcome it exists to prevent:
+# an assistant exec'd into a 1x1 window, unusable and unrecoverable without a
+# resize the user has no reason to make (DEF-47). It runs on the IOLoop, which
+# applies every browser resize, so no resize lands between its size check and
+# its write; a restore in the child overwrote a browser size that terminado
+# applied during the poll's last sleep (DEF-SERV-418). The child only reads the
+# pty size, and its 60 polls of 0.1 s outlast the 5 s restore, which ends the
+# poll. Worst case is a stall into a working terminal instead of a fast path
+# into a broken one.
 #
-# The marking has to happen HERE rather than server-side after ``create``. A
-# SIGWINCH trap plus a captured baseline is the differential form of this test,
-# and it has to be told the server's own resize apart from the browser's - two
-# processes with no ordering between them, so whenever the resize lands after
-# the child's baseline read, the trap fires on the server's resize, the loop
-# breaks on its first iteration and the assistant execs into a 1x1 window with
-# no client attached (DEF-33, measured 1 in 5). Marking and polling in one
-# process, in that order, removes the interleaving rather than narrowing it,
-# and no browser ever renders 1x1, so every real attach is a change.
+# The mark used to be the child's because the route had no order against the
+# child: a SIGWINCH trap plus a captured baseline is the differential form of
+# this test, and whenever the route's resize landed after the child's baseline
+# read, the trap fired on that resize, the loop broke on its first iteration
+# and the assistant exec'd into a 1x1 window with no client attached (DEF-33,
+# measured 1 in 5). The line now gives that order: the route marks the pty
+# before it writes the line, and the child reads the line before its first
+# poll read, so the poll always starts from the mark. The poll is absolute (any
+# size but 1x1) rather than differential, and no browser ever renders 1x1, so
+# every attach after the mark is a change.
+#
+# The mark is the route's, not the child's, because a child that marked its
+# own pty after the line overwrote any browser size that terminado applied
+# between the line and that mark: the poll ran out the 5 s, and the assistant
+# started at 24x80 whenever that size had landed after the child's read of its
+# baseline (DEF-SERV-417). The route marks the pty in the same synchronous
+# block on the IOLoop as ``create``, so every browser resize lands after it.
+#
+# terminado 0.18.1 spawns through ptyprocess, whose parent sets the spawn size
+# once more after the exec, in no order with this child; landing after the
+# mark, that ended the poll and started the assistant at 24x80 before any
+# client (DEF-SERV-416, 1 in 150 real launches). ``create`` returns only after
+# that resize, so it lands before the route's mark. terminado 0.19.0 uses its
+# own posix_spawn helper where it can, which sizes the pty before the spawn and
+# resizes nothing after it; where it cannot, it spawns through ptyprocess as
+# 0.18.1 does. The mark sends SIGWINCH to the child; bash leaves that signal at
+# its default action, which discards it, so the read goes on. The pty echoes
+# the line as one line break, which the ``clear`` below erases. With no line
+# the read gives up after 5 s and the waiter goes on from there.
 _INIT_WAITER = (
-    "read r0 c0 < <(stty size 2>/dev/null || echo '24 80'); "
-    '[ "$r0" -gt 1 ] 2>/dev/null || r0=24; '
-    '[ "$c0" -gt 1 ] 2>/dev/null || c0=80; '
-    "stty rows 1 cols 1 2>/dev/null; "
-    "for i in $(seq 1 50); do "
+    "read -r -t 5 _ 2>/dev/null; "
+    "for i in $(seq 1 60); do "
     "read r c < <(stty size 2>/dev/null || echo '0 0'); "
     'if [ "$r" != "1" ] || [ "$c" != "1" ]; then break; fi; '
     "sleep 0.1; "
     "done; "
-    # Still the size we marked, so nothing ever resized this pty: put the
-    # baseline back rather than exec into 1x1 (DEF-47).
-    'if [ "$r" = "1" ] && [ "$c" = "1" ]; then '
-    'stty rows "$r0" cols "$c0" 2>/dev/null; fi; '
     "clear; "
     'exec "$@"'
 )
 
 
 def _wrap_with_init(argv: list[str]) -> list[str]:
-    """Prepend the terminal-init waiter so the assistant only starts once the
-    JL terminal widget has connected and sized the pty to a usable window."""
+    """Prepend the terminal-init waiter so the assistant starts once the JL
+    terminal widget has connected and sized the pty to a usable window, or
+    once the caller's 5 s restore has sized it. Once the spawn has returned,
+    the caller marks the pty 1x1, writes one newline to it and arms
+    ``_unmark``; the waiter reads the line first, and without it starts up to
+    5 s later."""
     return ["/bin/bash", "-c", _INIT_WAITER, "ai-assistant-terminal-init", *argv]
+
+
+def _unmark(pty) -> None:
+    """Give a pty nothing resized since the mark the 24x80 spawn size back."""
+    try:
+        if pty.getwinsize() == (1, 1):
+            pty.setwinsize(24, 80)
+    except (OSError, ValueError):  # ValueError: fd -1 once the terminal closed
+        pass
 
 
 def _process_cwd_link(pid: int) -> str | None:
@@ -1382,13 +1411,13 @@ class _LaunchBase(_ProviderHandler):
             # The store refused the launch in words meant for the user (the
             # harness's `tui` profile not mounted, say). This cannot ride the
             # 404 above: there the panel owns the copy and would replace the
-            # message with it. This is the one refusal whose body carries the
-            # sentence for the user, in `message` and no `error` code; every
-            # other refusal in this file is a bare `error` code, for which the
-            # panel supplies the words - its own sentence for a code it knows,
-            # its own copy around the rest. The status is 409 because the body
-            # is well-formed and the conversation is not gone - the
-            # assistant's own state is what stands in the way.
+            # message with it. This and `MoveRefused` are the refusals whose
+            # body carries the sentence for the user, in `message` and no
+            # `error` code; every other refusal in this file is a bare `error`
+            # code, for which the panel supplies the words - its own sentence
+            # for a code it knows, its own copy around the rest. The status is
+            # 409 because the body is well-formed and the conversation is not
+            # gone - the assistant's own state is what stands in the way.
             self.set_status(409)
             self.finish(json.dumps({"message": str(err)}))
             return None
@@ -1492,11 +1521,6 @@ class LaunchHandler(_LaunchBase):
         model = terminal_manager.create(
             shell_command=_wrap_with_init(request.argv), cwd=request.project_path
         )
-        # The pty is sized by ``_INIT_WAITER`` inside the child, not from here:
-        # a resize issued at this point is indistinguishable from the client
-        # attach the child is waiting for, and would end its poll before any
-        # client arrived.
-        #
         # ``model`` from jupyter_server_terminals is dict-like with at least a
         # ``name`` field; some versions return an object with a ``.name``
         # attribute - handle both.
@@ -1509,6 +1533,20 @@ class LaunchHandler(_LaunchBase):
             self.set_status(500)
             self.finish(json.dumps({"error": "terminal_create_failed"}))
             return
+        # Mark the pty 1x1, then write the line ``_INIT_WAITER`` reads before
+        # its poll. ``create`` returns after every resize terminado makes at
+        # the spawn - 0.18.1's ptyprocess sets the size once more from the
+        # parent after the exec - so the mark lands after them (DEF-SERV-416).
+        # ``create``, the mark and the line run in one synchronous block on the
+        # IOLoop, so every browser resize of this terminal lands after the mark
+        # (DEF-SERV-417), and the waiter polls only once it has read the line,
+        # so the mark lands before its first poll read (DEF-33). The restore
+        # runs on this loop too, where terminado applies every browser resize,
+        # so none lands between its check and its write (DEF-SERV-418).
+        pty = terminal_manager.terminals[terminal_name].ptyproc
+        pty.setwinsize(1, 1)
+        pty.write("\n")
+        asyncio.get_running_loop().call_later(5, _unmark, pty)
         await self.update_pin(provider, request)
         self.finish(json.dumps({"terminal_name": terminal_name}))
 

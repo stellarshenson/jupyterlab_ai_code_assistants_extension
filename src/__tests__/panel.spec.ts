@@ -45,12 +45,16 @@ jest.mock('../core/request', () => ({
   // Shape-based rather than `instanceof`, so a test can hand the panel the
   // refusal a route answers with without building a real `Response`.
   isRequestTimeout: (err: any) => err?.name === 'RequestTimeoutError',
+  isNetworkError: jest.requireActual('../core/request').isNetworkError,
+  errorMessage: jest.requireActual('../core/request').errorMessage,
   isResponseStatus: (err: any, status: number) =>
     err?.response?.status === status,
   withQuery: (path: string) => path
 }));
 
 import { Clipboard, Dialog, Notification } from '@jupyterlab/apputils';
+import { PageConfig } from '@jupyterlab/coreutils';
+import { ServerConnection, TerminalAPI } from '@jupyterlab/services';
 import { copyIcon } from '@jupyterlab/ui-components';
 import { CommandRegistry } from '@lumino/commands';
 
@@ -65,7 +69,7 @@ import {
   commandId
 } from '../core/panel';
 import { showManageSessionsPopup } from '../core/popup';
-import { requestProvider } from '../core/request';
+import { errorMessage, requestProvider } from '../core/request';
 import { IBranch, IProviderDescriptor, ISession } from '../core/types';
 
 const request = requestProvider as jest.Mock;
@@ -931,52 +935,353 @@ describe('DEF-132 - a panel docked before the first roster has no root', () => {
   });
 });
 
-// --------------------------------------------------------------- DEF-138
+// ------------------------------------------- DEF-138, ACC-PANE-271..275
 
-describe('DEF-138 - a refused listing names the missing binary', () => {
+/** What `requestAPI` throws when no answer from this server arrived. */
+const noConnection = (): Error =>
+  new ServerConnection.NetworkError(
+    new TypeError('No connection to the server')
+  );
+
+describe('DEF-138, ACC-PANE-271..275 - what a failed request says', () => {
   const banner = (): string =>
-    panel.node.querySelector<HTMLElement>('.jp-AiAssistantsPanel-error')!
-      .textContent ?? '';
+    panel.node.querySelector('.jp-AiAssistantsPanel-error')!.textContent ?? '';
+
+  /** What `requestAPI` throws for a refusal this extension's server sent. */
+  const refused = (status: number, code: string): Error =>
+    Object.assign(new Error(code), {
+      name: 'ResponseError',
+      response: { status }
+    });
 
   beforeEach(() => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
-  /** What `requestAPI` throws for the server's `{"error": "cli_not_found"}` -
-   * the only 503 a listing can be refused with. */
-  const cliNotFound = (): Error =>
-    Object.assign(new Error('cli_not_found'), {
-      name: 'ResponseError',
-      response: { status: 503 }
-    });
-
-  it('names the binary instead of blaming the server', () => {
-    (panel as any)._showError(cliNotFound());
-    expect(banner()).toContain('`testbed` was not found');
-    expect(banner()).not.toContain('Could not reach the server');
+  it.each([
+    [
+      'ACC-PANE-271-CONN-TEXT - no connection',
+      noConnection(),
+      'No connection to the server - retrying.'
+    ],
+    [
+      'ACC-PANE-273-READ-REFUSED - a refusal',
+      refused(404, 'provider_disabled'),
+      'Could not read the sessions - retrying. provider_disabled'
+    ],
+    [
+      'DEF-138 - a 503 with another code than the missing program',
+      refused(503, 'terminal_service_unavailable'),
+      'Could not read the sessions - retrying. terminal_service_unavailable'
+    ],
+    [
+      'DEF-138 - the missing program',
+      refused(503, 'cli_not_found'),
+      "`testbed` was not found on the Jupyter server's PATH."
+    ],
+    [
+      'DEF-81 - a timeout',
+      Object.assign(new Error('Request to sessions timed out'), {
+        name: 'RequestTimeoutError'
+      }),
+      'The server is not answering - retrying. Request to sessions timed out'
+    ]
+  ])('%s has its own text', (_case, error, text) => {
+    (panel as any)._showError(error);
+    expect(banner()).toBe(text);
   });
 
-  it("leaves a 503 that is not this extension's own alone", () => {
-    // What a hub proxy or a stopped single-user server answers: a 503 whose
-    // body is HTML, so `requestAPI` hands the raw text through as the message.
-    (panel as any)._showError(
-      Object.assign(new Error('<html>503 Service Unavailable</html>'), {
-        name: 'ResponseError',
-        response: { status: 503 }
+  it('ACC-PANE-271-CONN-TEXT - a failed switch says it without the class name', async () => {
+    const errored = jest
+      .spyOn(Notification, 'error')
+      .mockImplementation(() => '');
+    request.mockRejectedValueOnce(noConnection());
+    await (panel as any)._switchBranch(session(), 'sid-other');
+    expect(errored.mock.calls[0][0]).toBe(
+      'Switch failed: No connection to the server'
+    );
+  });
+
+  it('ACC-PANE-274-REFRESH-CONN - Refresh asks the server at once, and only an answer removes the message', async () => {
+    const message = 'No connection to the server - retrying.';
+    request.mockRejectedValueOnce(noConnection());
+    panel.refresh();
+    await flush();
+    expect(banner()).toBe(message);
+
+    request.mockClear();
+    request.mockRejectedValueOnce(noConnection());
+    panel.refresh();
+    expect(request.mock.calls.map(call => call[1])).toEqual(['sessions']);
+    await flush();
+    expect(banner()).toBe(message);
+
+    request.mockResolvedValueOnce({ sessions: [session()] });
+    panel.refresh();
+    await flush();
+    expect(banner()).toBe('');
+    expect(
+      panel.node.querySelectorAll('.jp-AiAssistantsPanel-row')
+    ).toHaveLength(1);
+  });
+
+  it('ACC-PANE-275-LATE-FAIL - a poll that fails after a newer Refresh succeeded leaves the banner empty', async () => {
+    let failPoll!: (error: Error) => void;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failPoll = reject;
+        })
+    );
+    (panel as any)._poll();
+    request.mockResolvedValueOnce({ sessions: [session()] });
+    panel.refresh();
+    await flush();
+
+    failPoll(noConnection());
+    await flush();
+    expect(banner()).toBe('');
+  });
+
+  it('ACC-PANE-275-LATE-FAIL - a poll sent after an answer was drawn and failing shows the message', async () => {
+    request.mockResolvedValueOnce({ sessions: [session()] });
+    panel.refresh();
+    await flush();
+    expect(banner()).toBe('');
+
+    request.mockRejectedValueOnce(noConnection());
+    (panel as any)._poll();
+    await flush();
+    expect(banner()).toBe('No connection to the server - retrying.');
+  });
+});
+
+// ---------------------------------------------------- ACC-PANE-276-LAB-CONN
+
+describe("ACC-PANE-276-LAB-CONN - JupyterLab's own failed request says no connection", () => {
+  const banner = (): string =>
+    panel.node.querySelector('.jp-AiAssistantsPanel-error')!.textContent ?? '';
+  const execute = (): jest.Mock => (panel as any)._app.commands.execute;
+  const PAGE = '<!doctype html><html><body>Tunnel error</body></html>';
+  const HUB = JSON.stringify({
+    message:
+      'JupyterHub server no longer running at /user/someone/api/terminals.' +
+      ' Restart the server at http://localhost:8000/hub/spawn/someone'
+  });
+
+  /** The error JupyterLab's services raise for an answer they refuse. */
+  const answered = (
+    status: number,
+    statusText: string,
+    body: string
+  ): Promise<Error> =>
+    ServerConnection.ResponseError.create({
+      status,
+      statusText,
+      json: async () => JSON.parse(body)
+    } as unknown as Response);
+
+  /** What JupyterLab's services raise for a 200 page: `TerminalAPI` reads
+   * the answer with `response.json()`, whose SyntaxError keeps no response. */
+  const answered200 = (
+    body: string,
+    api: (
+      settings: ServerConnection.ISettings
+    ) => Promise<unknown> = TerminalAPI.startNew
+  ): Promise<Error> => {
+    PageConfig.setOption('terminalsAvailable', 'true');
+    jest.spyOn(ServerConnection, 'makeRequest').mockResolvedValueOnce({
+      status: 200,
+      json: async () => JSON.parse(body)
+    } as unknown as Response);
+    return api(ServerConnection.makeSettings()).then(
+      () => new Error('the request resolved'),
+      (err: Error) => err
+    );
+  };
+
+  /** What `requestAPI` itself throws for a refusal of this server. */
+  const refusal = (status: number, body: string): Promise<Error> => {
+    jest.spyOn(ServerConnection, 'makeRequest').mockResolvedValue({
+      ok: false,
+      status,
+      text: async () => body
+    } as unknown as Response);
+    return jest
+      .requireActual('../core/request')
+      .requestAPI('providers/testbed/launch', {
+        baseUrl: 'http://localhost:8888/'
       })
-    );
-    expect(banner()).toContain('Could not reach the server');
-    expect(banner()).not.toContain('was not found');
+      .catch((err: Error) => err);
+  };
+
+  beforeEach(() => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+    (panel as any)._activeSession = session();
   });
 
-  it('leaves the two unanswered-server verdicts alone', () => {
-    (panel as any)._showError(
-      Object.assign(new Error('timed out'), { name: 'RequestTimeoutError' })
+  it.each<[string, () => Promise<Error>, string]>([
+    [
+      "JupyterLab's NetworkError",
+      async () =>
+        new ServerConnection.NetworkError(new TypeError('Failed to fetch')),
+      'No connection to the server'
+    ],
+    [
+      'a 530 with an HTML page',
+      () => answered(530, 'Origin Unreachable', PAGE),
+      'No connection to the server'
+    ],
+    [
+      "the hub's 424 with its JSON message",
+      () => answered(424, 'Failed Dependency', HUB),
+      'No connection to the server'
+    ],
+    [
+      'a 404 with a JSON message, kept',
+      () => answered(404, 'Not Found', '{"message":"No such directory: proj"}'),
+      'No such directory: proj'
+    ],
+    ['a 200 HTML page', () => answered200(PAGE), 'No connection to the server'],
+    [
+      'a 200 answer that is not JSON',
+      () => answered200('Sign in to continue'),
+      'No connection to the server'
+    ]
+  ])('Open Terminal prints %s', async (_case, error, text) => {
+    execute().mockRejectedValueOnce(await error());
+    await (panel as any)._commands.execute(
+      commandId('testbed', 'open-terminal')
     );
-    expect(banner()).toContain('The server is not answering');
+    await flush();
+    expect(execute()).toHaveBeenCalledWith('terminal:create-new', {
+      cwd: 'proj'
+    });
+    expect(banner()).toBe(
+      `Could not open a terminal for this session - try again. ${text}`
+    );
+  });
 
-    (panel as any)._showError(new TypeError('Failed to fetch'));
-    expect(banner()).toContain('Could not reach the server');
+  it.each<[string, () => Promise<Error>, string]>([
+    [
+      "JupyterLab's NetworkError as no connection",
+      async () =>
+        new ServerConnection.NetworkError(new TypeError('Failed to fetch')),
+      'No connection to the server'
+    ],
+    [
+      "the sibling's 503 terminal_service_unavailable, kept",
+      // As jupyterlab_basic_terminal_extension's requestAPI builds it when
+      // Jupyter terminals are off.
+      async () =>
+        new ServerConnection.ResponseError(
+          {
+            status: 503,
+            statusText: 'Service Unavailable'
+          } as unknown as Response,
+          'terminal_service_unavailable'
+        ),
+      'terminal_service_unavailable'
+    ],
+    [
+      "a page in the sibling's own message as no connection",
+      // The sibling puts a body that is not JSON into its message.
+      async () =>
+        new ServerConnection.ResponseError(
+          { status: 502, statusText: 'Bad Gateway' } as unknown as Response,
+          PAGE
+        ),
+      'No connection to the server'
+    ],
+    [
+      'a 200 HTML page as no connection',
+      // The sibling returns the page as its launch answer, then its
+      // `TerminalAPI.listRunning` reads the same page.
+      () => answered200(PAGE, TerminalAPI.listRunning),
+      'No connection to the server'
+    ],
+    [
+      "a refusal whose message holds '<' and 'html', kept",
+      async () =>
+        new ServerConnection.ResponseError(
+          { status: 400, statusText: 'Bad Request' } as unknown as Response,
+          'invalid_cwd: /srv/html/a<b'
+        ),
+      'invalid_cwd: /srv/html/a<b'
+    ]
+  ])('the Launcher terminal tile prints %s', async (_case, error, text) => {
+    const errored = jest
+      .spyOn(Notification, 'error')
+      .mockImplementation(() => '');
+    request.mockResolvedValue({ sessions: [], argv: ['/bin/testbed'] });
+    execute().mockRejectedValueOnce(await error());
+    await (panel as any)._launchIn('/home/user/proj');
+    expect(execute()).toHaveBeenLastCalledWith('basic-terminal:launch', {
+      argv: ['/bin/testbed'],
+      cwd: '/home/user/proj'
+    });
+    expect(errored.mock.calls[0][0]).toBe(
+      `Could not open a terminal for this folder: ${text}`
+    );
+  });
+
+  it("keeps the code of requestAPI's own 503 cli_not_found", async () => {
+    const errored = jest
+      .spyOn(Notification, 'error')
+      .mockImplementation(() => '');
+    const refused = await refusal(503, '{"error":"cli_not_found"}');
+
+    request.mockRejectedValueOnce(refused);
+    await (panel as any)._toggleFavourite(session());
+    expect(banner()).toBe(
+      'Could not toggle favorite - try again. cli_not_found'
+    );
+
+    (panel as any)._currentFolder = () => '/home/user/proj';
+    request.mockRejectedValueOnce(refused);
+    await (panel as any)._newSession();
+    expect(errored.mock.calls[0][0]).toBe(
+      'Could not start a new session: cli_not_found'
+    );
+  });
+
+  it.each<[string, () => Promise<Error>, string]>([
+    [
+      '400 rename_failed',
+      () => refusal(400, '{"error":"rename_failed"}'),
+      'rename_failed'
+    ],
+    [
+      '400 callback_not_loopback',
+      () => refusal(400, '{"error":"callback_not_loopback"}'),
+      'callback_not_loopback'
+    ],
+    [
+      '502 callback_unreachable',
+      () => refusal(502, '{"error":"callback_unreachable"}'),
+      'callback_unreachable'
+    ],
+    [
+      "launch preflight's 409 sentence",
+      () =>
+        refusal(
+          409,
+          '{"message":"the TUI bundle is not mounted: `dsh plugin --profile tui add x`"}'
+        ),
+      'the TUI bundle is not mounted: `dsh plugin --profile tui add x`'
+    ],
+    [
+      'client timeout',
+      async () =>
+        new (jest.requireActual('../core/request').RequestTimeoutError)(
+          'providers/testbed/launch',
+          60_000
+        ),
+      'Request to providers/testbed/launch timed out after 1 minute'
+    ]
+  ])("keeps requestAPI's %s", async (_case, error, text) => {
+    expect(errorMessage(await error())).toBe(text);
   });
 });
 
@@ -1115,7 +1420,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
     const p = new AssistantSessionsPanel({
       app: {
         serviceManager: { serverSettings: {} },
-        shell: { activateById: jest.fn() },
+        shell: { activateById: jest.fn(), widgets: () => [].values() },
         commands: {
           execute: jest.fn(async (id: string) =>
             id === 'terminal:open'
@@ -2052,8 +2357,8 @@ describe('Rename Session', () => {
     expect(
       String((panel as any)._renameError(new Error('rename_failed')))
     ).toEqual('Testbed would not store a name for this conversation.');
-    expect(String((panel as any)._renameError(new Error('boom')))).toContain(
-      'Rename failed'
+    expect((panel as any)._renameError(noConnection())).toBe(
+      'Rename failed: No connection to the server'
     );
   });
 });
@@ -2270,7 +2575,7 @@ describe('ACC-SESS-67 - a conversation another panel deleted first', () => {
       // Null, not zero: nothing is known to have been deleted.
       expect(count).toBeNull();
       expect(errored).toHaveBeenCalledTimes(1);
-      expect(String(errored.mock.calls[0][0])).toContain('Delete failed');
+      expect(errored.mock.calls[0][0]).toBe('Delete failed: remove_failed');
       // The list is re-read whatever happened, so the row the other panel
       // removed cannot stay on screen.
       expect(refreshed).toHaveBeenCalled();
@@ -3324,12 +3629,12 @@ describe('ACC-PANE-46, ACC-PANE-48 - the header menu when unarmed, and a panel t
     });
     try {
       render(other, [session({ name: 'still-here' })]);
-      (panel as any)._showError(new TypeError('Failed to fetch'));
+      (panel as any)._showError(noConnection());
 
       // The failing panel says so, in its own body.
       expect(
         panel.node.querySelector('.jp-AiAssistantsPanel-error')?.textContent
-      ).toContain('Could not reach the server');
+      ).toContain('No connection to the server');
       // The other panel is untouched: its rows and its error slot both.
       expect(
         other.node.querySelectorAll('.jp-AiAssistantsPanel-row')
@@ -3345,7 +3650,7 @@ describe('ACC-PANE-46, ACC-PANE-48 - the header menu when unarmed, and a panel t
 
   it('ACC-PANE-46 - a failed listing does not stop the panel polling', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    (panel as any)._showError(new TypeError('Failed to fetch'));
+    (panel as any)._showError(noConnection());
 
     // The next poll still runs and clears the banner once it answers.
     request.mockResolvedValueOnce({ sessions: [] });
@@ -3514,7 +3819,7 @@ describe('ACC-SESS-190..192 - opening a session moves the file browser', () => {
     const p = new AssistantSessionsPanel({
       app: {
         serviceManager: { serverSettings: {} },
-        shell: { activateById: jest.fn() },
+        shell: { activateById: jest.fn(), widgets: () => [].values() },
         commands: {
           execute: jest.fn(async (id: string) =>
             id === 'terminal:open'
@@ -4325,5 +4630,128 @@ describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kep
     expect(
       message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
     ).toBe(true);
+  });
+});
+
+// ------------------------------------------- DEF-PANE-409-CLEANUP-READ
+
+describe('DEF-PANE-409-CLEANUP-READ - a failed list read after Clean Up keeps the outcome', () => {
+  /** Answer the branch list with `branchIds` and the DELETE with `answer`, and
+   * fail every sessions read, as a connection lost after the removal does. */
+  const serve = (answer: unknown, branchIds: string[]): void => {
+    request.mockImplementation(
+      (_id: string, path: string, _s: unknown, init?: any) =>
+        init?.method === 'DELETE'
+          ? Promise.resolve(answer)
+          : path === 'branches'
+            ? Promise.resolve({
+                current: 'sid-kept',
+                total: branchIds.length + 1,
+                branches: branchIds.map(session_id => ({
+                  session_id,
+                  file_mtime: 0,
+                  label: session_id
+                }))
+              })
+            : path === 'sessions'
+              ? Promise.reject(noConnection())
+              : Promise.resolve({})
+    );
+  };
+
+  const sessionsReads = (): number =>
+    request.mock.calls.filter(
+      call => call[1] === 'sessions' && call[3]?.method !== 'DELETE'
+    ).length;
+
+  const message = (): HTMLElement =>
+    document.querySelector<HTMLElement>(
+      '.jp-AiAssistantsPanel-cleanupMessage'
+    )!;
+
+  const bar = (): HTMLProgressElement | null =>
+    document.querySelector('.jp-AiAssistantsPanel-cleanupProgress');
+
+  /** Open Clean Up for `branchIds`, accept the one-click Remove and wait for
+   * the outcome. */
+  const cleanUp = async (branchIds: string[]): Promise<void> => {
+    const done = (panel as any)._cleanupParallel(
+      session({ name: 'proj', extra_sessions: branchIds.length })
+    ) as Promise<void>;
+    await flush();
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
+    )
+      .find(button => button.textContent === 'Remove')!
+      .click();
+    await done;
+    await flush();
+  };
+
+  it('says what was removed when the read after the removal fails', async () => {
+    serve(
+      {
+        removed_count: 2,
+        removed_ids: ['alpha-1111', 'bravo-2222'],
+        live_ids: []
+      },
+      ['alpha-1111', 'bravo-2222']
+    );
+    await cleanUp(['alpha-1111', 'bravo-2222']);
+
+    expect(sessionsReads()).toBe(1);
+    expect(message().textContent).toBe('Removed 2 parallel sessions.');
+    expect(message().getAttribute('role')).toBe('status');
+    expect(
+      message().classList.contains('jp-AiAssistantsPanel-cleanupError')
+    ).toBe(false);
+    expect(bar()?.value).toBe(1);
+  });
+
+  it('keeps the kept-session warning when the read after the removal fails', async () => {
+    serve(
+      {
+        removed_count: 1,
+        removed_ids: ['alpha-1111'],
+        live_ids: ['bravo-2222']
+      },
+      ['alpha-1111', 'bravo-2222']
+    );
+    await cleanUp(['alpha-1111', 'bravo-2222']);
+
+    expect(sessionsReads()).toBe(1);
+    expect(message().textContent).toBe(
+      'Removed 1 parallel session. One conversation was kept, because a live terminal runs it: bravo-22.'
+    );
+    expect(message().getAttribute('role')).toBe('alert');
+    expect(
+      message().classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(true);
+    expect(
+      message().classList.contains('jp-AiAssistantsPanel-cleanupError')
+    ).toBe(false);
+    expect(bar()?.value).toBe(1);
+  });
+
+  it('says nothing is left to clean up when the read after it fails', async () => {
+    serve({}, []);
+    // Held until the dialog is up, as the empty-outcome test above does.
+    let release!: (value: unknown) => void;
+    request.mockImplementationOnce(
+      () => new Promise(resolve => (release = resolve))
+    );
+    const done = (panel as any)._cleanupParallel(
+      session({ name: 'proj', extra_sessions: 2 })
+    ) as Promise<void>;
+    await flush();
+    release({ current: 'sid-kept', total: 1, branches: [] });
+    await done;
+    await flush();
+
+    expect(sessionsReads()).toBe(1);
+    expect(message().textContent).toBe('Nothing left to clean up.');
+    expect(
+      message().classList.contains('jp-AiAssistantsPanel-cleanupError')
+    ).toBe(false);
   });
 });

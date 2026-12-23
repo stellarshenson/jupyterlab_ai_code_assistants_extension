@@ -41,13 +41,13 @@ export const REQUEST_TIMEOUT_MS = 60_000;
 /**
  * DEF-72: the client gave up on a request before the server answered.
  *
- * A distinct type on purpose. `ServerConnection.NetworkError` means the server
- * is unreachable; this means it is reachable and slow, and a caller that
- * cannot tell the two apart cannot report either honestly - `isResponseStatus`
- * below exists for the same reason. An abort raised by a CALLER's own signal
- * is deliberately not this: it keeps the pre-existing `NetworkError` wrapping
- * and the caller reads its own `signal.aborted`, since only the caller knows
- * what its cancellation meant.
+ * A distinct type on purpose. `ServerConnection.NetworkError` means no answer
+ * from this extension's server arrived; this means it is reachable and slow,
+ * and a caller that cannot tell the two apart cannot report either honestly -
+ * `isResponseStatus` below exists for the same reason. An abort raised by a
+ * CALLER's own signal is deliberately not this: it is a `NetworkError`, and
+ * the caller reads its own `signal.aborted`, since only the caller knows what
+ * its cancellation meant.
  */
 export class RequestTimeoutError extends Error {
   constructor(
@@ -70,6 +70,53 @@ export function isRequestTimeout(err: unknown): boolean {
   return err instanceof RequestTimeoutError;
 }
 
+/** True when no answer from this extension's server arrived - the request
+ * failed, or a proxy or sign-in page answered in its place. */
+export function isNetworkError(err: unknown): boolean {
+  return err instanceof ServerConnection.NetworkError;
+}
+
+const NO_CONNECTION = 'No connection to the server';
+
+/** The one error for "no answer from this extension's server". The panels
+ * print its message, so the cause - a response or a failure - goes to the
+ * console only. */
+function noConnection(cause: unknown): Error {
+  console.debug(`${LOG_PREFIX} No connection to the server.`, cause);
+  return new ServerConnection.NetworkError(new TypeError(NO_CONNECTION));
+}
+
+/** A proxy's or a hub's status. JupyterHub answers 424 for a stopped lab
+ * server; this server never sends 424. */
+function isGatewayStatus(status: number): boolean {
+  return status >= 502 || status === 424;
+}
+
+/** The text a panel prints for a failed request (ACC-PANE-276-LAB-CONN). No
+ * answer, the hub's 424, a gateway status whose body named no reason -
+ * JupyterLab's default `Invalid response` message - and a page in place of an
+ * answer are no connection. A page is a JSON parse error, which JupyterLab's
+ * services raise for a 200 answer that is not JSON and which keeps no
+ * response, or a message holding a page's `<!doctype` or `<html` tag, as a
+ * sibling extension builds from a body that is not JSON. A refusal carrying
+ * its own message or code keeps it, from any server extension; `requestAPI`
+ * never throws that default message, a parse error or such a tag. */
+export function errorMessage(err: unknown): string {
+  if (
+    isNetworkError(err) ||
+    err instanceof SyntaxError ||
+    (err instanceof Error && /<(!doctype|html)\b/i.test(err.message)) ||
+    (err instanceof ServerConnection.ResponseError &&
+      isGatewayStatus(err.response.status) &&
+      (err.response.status === 424 ||
+        err.message ===
+          `Invalid response: ${err.response.status} ${err.response.statusText}`))
+  ) {
+    return NO_CONNECTION;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * Call the server extension.
  *
@@ -83,7 +130,9 @@ export function isRequestTimeout(err: unknown): boolean {
  * @returns The response body interpreted as JSON
  * @throws RequestTimeoutError when the deadline passes before the server
  *   answers
- * @throws Error when a 200 carries a body this helper cannot parse
+ * @throws ServerConnection.NetworkError when no answer from this extension's
+ *   server arrives
+ * @throws ServerConnection.ResponseError when the server refuses
  */
 export async function requestAPI<T>(
   endPoint: string,
@@ -124,24 +173,21 @@ export async function requestAPI<T>(
   let response: Response;
   let data: any;
   try {
-    try {
-      response = await ServerConnection.makeRequest(
-        requestUrl,
-        init,
-        serverSettings
-      );
-    } catch (error) {
-      throw new ServerConnection.NetworkError(error as any);
-    }
+    response = await ServerConnection.makeRequest(
+      requestUrl,
+      init,
+      serverSettings
+    );
     data = await response.text();
   } catch (error) {
-    // The abort surfaces from whichever await was still pending - the fetch,
-    // or the body read once the headers had already arrived. Both are the same
-    // event to the caller, so both answer with the same error.
+    // An abort or a lost connection surfaces from whichever await was still
+    // pending - the fetch, or the body read once the headers had already
+    // arrived. Both are the same event to the caller, so both answer with the
+    // same error.
     if (timedOut) {
       throw new RequestTimeoutError(endPoint, REQUEST_TIMEOUT_MS);
     }
-    throw error;
+    throw noConnection(error);
   } finally {
     // Both paths, so a fast response leaves no timer pending.
     clearTimeout(timer);
@@ -161,36 +207,37 @@ export async function requestAPI<T>(
         // `ColourStore.load` replaced the cache with an empty map. Refusing it
         // makes the probe FAIL, and a failed probe writes nothing (DEF-132),
         // so the last known roster stands.
-        throw new Error(
-          `Response to ${endPoint} was not JSON (HTTP ${response.status})`
-        );
+        throw noConnection(response);
       }
-      // Not ok: the `ResponseError` below carries this body as its message, so
-      // this side is no longer a silent path and a proxy's error page here is
-      // noise (DEF-116). This is the conditional DEF-118 recorded - `debug`
-      // only on the refusal side; the 200 side is now louder than the `warn`
-      // it asked for.
+      // Not ok: one of the errors below reports it, so a proxy's error page
+      // here is noise (DEF-116).
       console.debug(`${LOG_PREFIX} Not a JSON response body.`, response);
     }
   }
 
   if (!response.ok) {
-    // `message`, then `error`, then `data`, because the server authors two
-    // refusal shapes. Every refusal in `core/routes.py` but one is
+    // A gateway status is a proxy's or a hub's answer, unless it carries the
+    // `error` code of this extension's own 502 and 503 refusals.
+    if (isGatewayStatus(response.status) && !data?.error) {
+      throw noConnection(response);
+    }
+    // `message`, then `error`, then the status. The server authors two
+    // refusal shapes. Every refusal in `core/routes.py` but two is
     // `{"error": "<code>"}` - the `bad_request` helper plus its inline writes
     // - and a code is a handle, not copy: the panel holds the words for the
     // codes it knows (`cli_not_found`, `rename_failed`) and its own copy
-    // around the rest, so the chain's job there is only to keep `data` itself
-    // from being picked - falling to it stringified the object into the
-    // literal `[object Object]`. The holdout carries words: the launch
-    // preflight's 409 (`LaunchRefused`, the DeepSeek harness with no `tui`
-    // profile) answers `{"message": <the refusal in words for the user>}`
-    // with no code, and the panel prints it verbatim because it is already
-    // the sentence. Hence `message` outranks `error`; jupyter_server's own
+    // around the rest. The two holdouts carry words: the move's 409
+    // (`MoveRefused`) and the launch preflight's 409 (`LaunchRefused`, the
+    // DeepSeek harness with no `tui` profile) answer
+    // `{"message": <the refusal in words for the user>}` with no code, and the
+    // panel prints the launch refusal verbatim because it is already the
+    // sentence. Hence `message` outranks `error`; jupyter_server's own
     // error bodies carry `message` too and need the same read.
+    // Never the body itself: a proxy's error page filled the panel
+    // (DEF-PANE-406-ERROR-PAGE).
     throw new ServerConnection.ResponseError(
       response,
-      data?.message ?? data?.error ?? data
+      data?.message ?? data?.error ?? `HTTP ${response.status}`
     );
   }
 

@@ -749,6 +749,73 @@ test('a Hide after the terminal opened behind the dialog leaves it behind the cu
   release();
 });
 
+test('DEF-PANE-412-HIDE-FRONT: a Hide with no current widget leaves the terminal behind the tab in front', async ({
+  page
+}) => {
+  await page.goto();
+  await openPanelTab(page, 'claude');
+
+  // The launch answers only once the user has hidden the dialog.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await page.route(LAUNCH_ROUTE, async (route: any) => {
+    await held;
+    await route.continue();
+  });
+
+  const name = await currentName(page, 'spinner-fixture');
+  const before = await terminalCount(page);
+  const launched = page.waitForRequest(LAUNCH_ROUTE, { timeout: 30000 });
+  await row(page, name).click();
+  await expect(page.locator(DIALOG)).toBeVisible({ timeout: SEEN_MS });
+  await launched;
+
+  // A Launcher arrives while the dialog is up, as JupyterLab's default one
+  // does after a row clicked right after the page loads. The dialog stops its
+  // activation's focus, so it is in front and no widget is current.
+  const launcher = await page.evaluate(async () => {
+    const app = (window as any).jupyterapp;
+    for (const widget of Array.from(app.shell.widgets('main')) as any[]) {
+      widget.dispose();
+    }
+    const added = await app.commands.execute('launcher:create');
+    await new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))
+    );
+    return added.id;
+  });
+  expect(await currentWidgetId(page)).toBeNull();
+
+  await page.locator(HIDE).click();
+  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
+  release();
+
+  await expect
+    .poll(() => terminalCount(page), { timeout: 30000 })
+    .toBe(before + 1);
+  await terminalRevealed(page);
+
+  // The terminal is a tab behind the Launcher, which is still in front.
+  expect(await terminalStanding(page)).toEqual({
+    tab: true,
+    visible: false,
+    current: false,
+    shown: null,
+    inTerminal: false
+  });
+  expect(
+    await page.evaluate(
+      (id: string) =>
+        (
+          Array.from((window as any).jupyterapp.shell.widgets('main')) as any[]
+        ).find(widget => widget.id === id)?.isVisible ?? false,
+      launcher
+    )
+  ).toBe(true);
+});
+
 test('the second click of a double-click on Hide keeps the dialog, and a later click hides it', async ({
   page
 }) => {

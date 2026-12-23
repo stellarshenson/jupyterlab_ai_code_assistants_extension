@@ -17,6 +17,7 @@ import re
 import threading
 import time
 
+import ptyprocess
 import pytest
 import tornado
 
@@ -697,6 +698,17 @@ class _FakePty:
     def __init__(self, pid: int = 1) -> None:
         self.ptyproc = self
         self.pid = pid
+        self.calls: list[tuple] = []
+
+    def setwinsize(self, rows: int, cols: int) -> None:
+        self.calls.append(("setwinsize", rows, cols))
+
+    def getwinsize(self) -> tuple[int, int]:
+        sizes = [call[1:] for call in self.calls if call[0] == "setwinsize"]
+        return sizes[-1] if sizes else (24, 80)
+
+    def write(self, text: str) -> None:
+        self.calls.append(("write", text))
 
 
 # Above ``/proc/sys/kernel/pid_max`` on every Linux this server runs on, so
@@ -705,21 +717,32 @@ class _FakePty:
 UNUSED_PID = 0x40000000
 
 
-async def test_a_launch_sizes_the_pty_from_inside_the_child(
+async def test_a_launch_marks_the_pty_before_the_waiters_newline(
     jp_fetch, jp_serverapp, tmp_path, present, monkeypatch
 ):
-    """The waiter marks its own pty; the route must not race it.
+    """The route marks the new pty 1x1, then writes the line the waiter reads.
 
-    A browser terminal that renders exactly terminado's 24x80 default resizes
-    to the size it already has, which Linux answers without raising SIGWINCH -
-    so nothing fires and the assistant appears five seconds later behind the
-    launch modal. The 1x1 mark is what makes every attach a real change, and
-    it belongs to the child: issued from the route it races the child's own
-    baseline read and can exec the assistant into a 1x1 window (DEF-33).
+    ``create`` returns only after every resize terminado makes at the spawn -
+    0.18.1's ptyprocess sets the size once more from the parent after the
+    exec (DEF-SERV-416) - and the route makes no await between ``create``, the
+    mark and the line, so the mark lands after those resizes and before any
+    browser resize (DEF-SERV-417). The waiter reads the line before its first
+    poll read, so the mark lands before that read as well (DEF-33). The route,
+    not the waiter, gives a still-marked pty its size back at the timeout, on
+    the loop that applies every browser resize (DEF-SERV-418).
     """
     manager = _FakeTerminalManager()
     monkeypatch.setitem(jp_serverapp.web_app.settings, "terminal_manager", manager)
     monkeypatch.setattr(registry.Provider, "cli_path", lambda self: "/usr/bin/x")
+    loop = asyncio.get_running_loop()
+    call_later = loop.call_later
+    scheduled: list[tuple] = []
+
+    def recording_call_later(delay, callback, *args, **kwargs):
+        scheduled.append((delay, callback, args))
+        return call_later(delay, callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_later", recording_call_later)
     await jp_fetch(
         URL,
         "providers",
@@ -729,10 +752,40 @@ async def test_a_launch_sizes_the_pty_from_inside_the_child(
         body=json.dumps({"project_path": str(tmp_path)}),
     )
     script = manager.created[0]["shell_command"][2]
-    assert "stty rows 1 cols 1" in script
-    # No SIGWINCH trap and no captured baseline: the differential form is what
-    # the server-side resize used to race.
+    # No SIGWINCH trap: a trap fires on the route's own mark as well as on
+    # the browser's resize, which is the race DEF-33 measured.
     assert "WINCH" not in script
+    assert manager.terminals["term-1"].calls == [
+        ("setwinsize", 1, 1),
+        ("write", "\n"),
+    ]
+    [delay] = [
+        delay
+        for delay, callback, args in scheduled
+        if callback is routes._unmark and args == (manager.terminals["term-1"],)
+    ]
+    # The child only reads the size, and its poll's sleeps alone outlast the
+    # route's restore, so the poll is still running when the restore lands.
+    assert "stty rows" not in script
+    iterations = int(re.search(r"seq 1 (\d+)", script).group(1))
+    pause = float(re.search(r"sleep ([\d.]+)", script).group(1))
+    assert iterations * pause > delay
+
+
+def test_unmark_restores_only_a_pty_nothing_resized():
+    """The timeout restore gives a still-1x1 pty 24x80 (DEF-47) and leaves a
+    browser's size alone (DEF-SERV-418); a terminal closed before it raises
+    nothing."""
+    marked, sized = _FakePty(), _FakePty()
+    marked.setwinsize(1, 1)
+    sized.setwinsize(30, 120)
+    routes._unmark(marked)
+    routes._unmark(sized)
+    assert marked.getwinsize() == (24, 80)
+    assert sized.getwinsize() == (30, 120)
+    closed = ptyprocess.PtyProcess.spawn(["true"])
+    closed.close()
+    routes._unmark(closed)
 
 
 async def test_probing_an_unknown_terminal_creates_nothing(

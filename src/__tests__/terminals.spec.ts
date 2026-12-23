@@ -98,7 +98,7 @@ let probes: Record<string, ITerminalProbeResponse>;
 function makeManager(): TerminalManager {
   return new TerminalManager({
     app: {
-      shell: { activateById: () => undefined },
+      shell: { activateById: () => undefined, widgets: () => [].values() },
       commands: {
         execute: jest.fn(async (_cmd: string, args: any) => {
           const opened = terminal(args.name);
@@ -472,6 +472,59 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
         endSpinner(later);
       }
       endSpinner(hidden);
+    }
+  });
+
+  it('puts the tab in front back in front after Hide when no widget is current (DEF-PANE-412-HIDE-FRONT)', async () => {
+    manager = makeManager();
+    const app = (manager as any)._app;
+    // A Launcher added while a dialog was up: the front tab of the main
+    // area's tab bar, never made current, as the dialog stopped its focus.
+    const launcher: any = { id: 'launcher-0' };
+    launcher.title = { owner: launcher };
+    const bar: any = { titles: [launcher.title], currentTitle: launcher.title };
+    app.shell.currentWidget = null;
+    app.shell.widgets = () => bar.titles.map((t: any) => t.owner).values();
+    app.shell.getMainAreaTabBar = (w: any) =>
+      bar.titles.includes(w.title) ? bar : null;
+    // `terminal:open` adds the terminal's tab and selects it.
+    const open = app.commands.execute;
+    app.commands.execute = async (cmd: string, args: any) => {
+      const opened = await open(cmd, args);
+      opened.title = { owner: opened };
+      bar.titles.push(opened.title);
+      bar.currentTitle = opened.title;
+      return opened;
+    };
+    const asked = { project_path: PROJECT, session_id: CURRENT };
+    const hide = (): void =>
+      spinners()[0]
+        .querySelector<HTMLElement>('.jp-Dialog-footer .jp-Dialog-button')!
+        .click();
+
+    // Hidden before the terminal opens.
+    const hidden = beginSpinner('Opening Testbed', trans);
+    try {
+      await flush();
+      hide();
+      await manager.launch(asked, CURRENT, hidden);
+      expect(bar.currentTitle).toBe(launcher.title);
+    } finally {
+      endSpinner(hidden);
+    }
+
+    // Hidden after the terminal opened behind the dialog, which another
+    // action keeps up.
+    const other = beginSpinner('Branching Testbed session', trans);
+    try {
+      await manager.launch(asked, CURRENT);
+      await flush();
+      expect(bar.currentTitle).not.toBe(launcher.title);
+      hide();
+      await flush();
+      expect(bar.currentTitle).toBe(launcher.title);
+    } finally {
+      endSpinner(other);
     }
   });
 

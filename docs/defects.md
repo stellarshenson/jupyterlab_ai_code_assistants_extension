@@ -262,6 +262,38 @@ Session core shared by every provider - pins, deletion, colour bookkeeping, term
   - test-tags: UNIT
   - log: 2026-12-07T12:48:07Z @kj added; reason: names the read order, the two sites and the measured probe
   - log: 2026-12-07T15:18:54Z @kj closed: the live-branch release passes before=pinned.at, or 0.0 for a pin without a time, so no newer stamp is released and the .jl-current sidecar still goes
+- [x] `DEF-SERV-416-WAITER-EARLY` **Waiter starts the assistant early on terminado 0.18.1** - MEDIUM; with terminado 0.18.1 the server's post-exec resize to 24x80 can land after the waiter's 1x1 marking, so the poll ends and the assistant starts at 24x80 before any browser attached; terminado 0.19.0 makes no resize after the exec; not yet reproduced on a real server
+  - evidence: test_init_waiter.py:106 test_init_waiter_waits_for_the_newline_past_the_servers_late_resize and test_routes.py:720; red before '24x80' == '30x120'; reproduced 1 of 150 launches on terminado 0.18.1. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run gate.js wf_899d6d9a-80e.
+  - repro: launch a session from a JupyterLab on terminado 0.18.1 (ui-tests/.venv); compare the pty size and time at the waiter's exec with the first set_size
+  - test-tags: UNIT
+  - root-cause: 2026-12-21T21:53:58Z @kj ptyprocess 0.7.0 PtyProcess.spawn (terminado 0.18.1) calls setwinsize(24, 80) from the parent after the exec (ptyprocess.py:339); when it lands after the waiter's 1x1 marking the poll ends and the assistant execs at 24x80; shown in 1 of 150 real launches at load 99; 0 of 50 on terminado 0.19.0
+  - root-cause: 2026-12-21T20:15:10Z @kj likely cause: ptyprocess 0.7.0 spawn calls inst.setwinsize(*dimensions) from the parent after the exec (ptyprocess.py:339), and the waiter's poll at core/routes.py about 96-100 ends on any size other than 1x1
+  - log: 2026-12-21T20:15:10Z @kj added
+  - log: 2026-12-21T21:53:58Z @kj root-cause overridden; reason: likely cause replaced by the cause shown in run 6 reproduction
+  - log: 2026-12-21T21:53:59Z @kj run 6 wf_fadb2a57-508: poll now also ignores the baseline and baseline rows x 1; verifier refused on two comments only; comment remedy running
+  - log: 2026-12-22T10:23:34Z @kj owner ruling 2026-12-22: review round 2 SHIP accepted, no confirming round; replace the 5 s poll rule with a newline gate: LaunchHandler writes a newline after create(), the waiter reads it before its baseline; run 7 gate.js
+  - log: 2026-12-22T12:16:11Z @kj run 7 gate.js wf_899d6d9a-80e green: newline gate, verify checks 2-6 pass, scope ruling gate-ruling.json; lint 0/0, Jest 502, pytest 611, Galata 126/126, installed and reloaded
+  - log: 2026-12-23T11:45:42Z @kj closed
+- [x] `DEF-SERV-417-SIZE-LOST` **Browser size lost between newline and marking** - MINOR; a set_size that terminado applies after the waiter's baseline read and before its 1x1 marking is overwritten; the poll then waits 5 s and the assistant starts at 24x80 until a layout change sends a size; window present at HEAD, margin now at least 58 ms
+  - evidence: test_init_waiter.py:140 and test_routes.py:720; red before on run 7's waiter, 5.58 s from resize to exit against the 2.0 s bound. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run mark.js wf_388d3f74-1a1.
+  - repro: delay the waiter 0.5 s after its baseline read and resize the pty 0.25 s after the newline; the exec is at 24x80 after about 5.8 s
+  - test-tags: UNIT
+  - root-cause: 2026-12-22T13:00:51Z @kj likely cause: the child marks its own pty after its baseline read, so a browser size in between has no order with the marking; review round 3 ponytail-r3.json finding 1
+  - log: 2026-12-22T13:00:51Z @kj added
+  - log: 2026-12-22T13:02:21Z @kj run 8 mark.js wf_388d3f74-1a1 launched: route marks the pty 1x1 before the newline, waiter stops marking itself
+  - log: 2026-12-22T16:18:57Z @kj run 8 mark.js wf_388d3f74-1a1 green: route marks 1x1 then writes the line; verify 6 of 6; lint 0/0, Jest 502, pytest 611, Galata 126/126, installed and reloaded
+  - log: 2026-12-23T11:45:42Z @kj closed
+- [x] `DEF-SERV-418-RESTORE-LOST` **Browser size lost in the waiter's last poll sleep** - MINOR; a set_size applied during the waiter's last 0.1 s sleep before its 5 s timeout is overwritten by the child's 24x80 restore; the assistant runs at 24x80 until a layout change; reachable when a terminal launched behind a tab is shown about 5 s later; window present at HEAD
+  - evidence: test_routes.py:775 and test_routes.py:720; red before by AttributeError; mutation without the getwinsize check reddens :775, without call_later reddens :720. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run unmark.js wf_011b36ca-d94.
+  - repro: mark then newline as LaunchHandler does, resize the pty to 30x120 5.10-5.20 s after the newline; the exec is at 24x80 in about half the runs
+  - test-tags: UNIT
+  - root-cause: 2026-12-22T16:48:24Z @kj the child's restore decides on the size read before its last sleep, in no order with the browser size the IOLoop applies; review round 4 ponytail-r4.json finding 1
+  - log: 2026-12-22T16:48:24Z @kj added
+  - log: 2026-12-22T16:49:51Z @kj run 9 unmark.js wf_011b36ca-d94 launched: the round 4 plan, restore on the IOLoop
+  - log: 2026-12-22T18:08:14Z @kj run 9 fix done, 0 of 109 forced resizes lost; verify refused one check, hidden tabs shown after 5 s start at 24x80 then resize to the browser size (20 of 20); ruled the bar's timeout fallback (unmark-ruling.json); gates resumed
+  - log: 2026-12-22T18:23:29Z @kj run 9 gates green: lint 0 warnings, Jest 502, pytest 612, Galata 126 of 126, make install BUMP=none and reload done at 1.3.55 (unmark-gates.json)
+  - log: 2026-12-22T23:50:46Z @kj review round 5 (wf_9ed2e074-52d) STOP, 0 changes, 0 reverts; owner ruling 2026-12-23: accept the 5 s deadline edges (stalled loop 1x1 start, fd reuse after a raising close), no redesign of the attach; confirming round next
+  - log: 2026-12-23T11:45:43Z @kj closed
 
 ## Providers `PROV`
 
@@ -2115,6 +2147,45 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - log: 2026-12-07T17:44:40Z @kj added
   - log: 2026-12-07T18:19:33Z @kj closed
   - log: 2026-12-11T08:56:41Z @kj rejected: rejected: the owner withdrew the fix; evidence retired: 1.3.47: panel.spec.ts dot-rule test fails on display flex, inline-flex, grid or inline-grid in the exact .jp-AiAssistantsPanel-dot rule, passes on align-items: center; Jest 469, pytest 608 green; review wf_40c0c6ca-cc7 SHIP; owner scoped Jest to the rule text, other rules left to Galata dot-theme.spec.ts; reason: owner ruling 2026-12-11: "sometimes one has to take a step back from bad decision"; ACC-PANE-269-DOT-CENTRE amended: the remote control dot returns to the row centre
+- [x] `DEF-PANE-406-ERROR-PAGE` **Connection error prints the proxy's whole HTML page** - MEDIUM; when a proxy answers for the unreachable server, the panel banner prints "Could not reach the server - retrying." followed by the full HTML error page, which fills the panel and hides the sessions; fix: the banner reads "No connection to the server - retrying." and nothing else; `src/core/request.ts`
+  - evidence: request.spec.ts:256 rows 'a 530 page' and 'a 200 page', request.spec.ts:279; red before, Received ResponseError and Error; page-source mutation reddens :279. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run connection.js wf_30d9e5a1-f3e.
+  - related: ACC-PANE-46 - the inline error for an unreachable server
+  - repro: stop the tunnel or proxy upstream so the sessions request answers 530 with an HTML page, wait one poll, read the panel banner
+  - test-tags: UNIT
+  - root-cause: 2026-12-20T19:26:21Z @kj requestAPI passes the whole response body as the ResponseError message when a refused response is not JSON; every panel error text prints that message
+  - log: 2026-12-20T19:26:21Z @kj added
+  - log: 2026-12-20T19:26:23Z @kj reported by the owner with a screenshot, Cloudflare error 1033: "when connection is having trouble - message must be different, not this!"
+  - log: 2026-12-20T19:31:03Z @kj amended text "when a proxy answers for the unreachable server, the panel banner prints "Could not reach the server - retrying." followed by the full HTML error page, which fills the panel and hides the sessions; fix: print the HTTP status instead of the page; `src/core/request.ts`" -> "when a proxy answers for the unreachable server, the panel banner prints "Could not reach the server - retrying." followed by the full HTML error page, which fills the panel and hides the sessions; fix: the banner reads "No connection to the server - retrying." and nothing else; `src/core/request.ts`"
+  - log: 2026-12-23T11:45:38Z @kj closed
+- [x] `DEF-PANE-407-LATE-ERROR` **An older failed request brings the connection message back** - MEDIUM; after a Refresh succeeded and cleared the message, a poll sent before it that times out or fails later shows the message again until the next poll; fix: a failure older than the drawn answer is dropped; `src/core/panel.ts`
+  - evidence: panel.spec.ts:1028 ACC-PANE-275-LATE-FAIL; red before, Expected '' Received 'Could not reach the server - retrying. No connection to the server'. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run connection.js wf_30d9e5a1-f3e.
+  - repro: stop the server answering, wait for a poll, restore it, click Refresh, wait until the old poll times out after 60 s
+  - test-tags: UNIT
+  - root-cause: 2026-12-20T19:30:46Z @kj _fetch drops an older answer by its _fetchSent number, but an older failure goes to _showError without that check
+  - log: 2026-12-20T19:30:46Z @kj added
+  - log: 2026-12-23T11:45:38Z @kj closed
+- [x] `DEF-PANE-408-HUB-STOPPED` **Stopped lab server behind JupyterHub is not reported as a connection problem** - MEDIUM; JupyterHub answers 424 with a JSON message when the lab server is stopped; the banner reads "Could not read the sessions - retrying." plus the hub's message, not "No connection to the server - retrying."
+  - evidence: request.spec.ts:244 row in the request.spec.ts:256 table; red before, Expected NetworkError, Received ResponseError. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run hub-cleanup.js wf_05a9e58f-573.
+  - repro: answer the sessions request with 424 and {"message": "JupyterHub server no longer running"}; read the banner
+  - test-tags: UNIT
+  - root-cause: 2026-12-20T20:02:56Z @kj requestAPI counts only a status of 502 and up without an own error field as no connection; the hub uses 424 (jupyterhub/handlers/base.py _fail_api_request)
+  - log: 2026-12-20T20:02:56Z @kj added
+  - log: 2026-12-21T09:21:03Z @kj edited test-tags "UNIT, FUNCTIONAL" -> "UNIT"
+  - log: 2026-12-23T11:45:39Z @kj closed
+- [x] `DEF-PANE-409-CLEANUP-READ` **Clean Up reports a failure after a removal that succeeded** - MEDIUM; connection lost after the sessions were removed: the dialog replaces "Removed N parallel sessions." and the kept-session warning with "Cleanup failed: No connection to the server"; the sessions are gone
+  - evidence: panel.spec.ts:4638 block, 3 tests; red before, each Received 'Cleanup failed: No connection to the server'. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run hub-cleanup.js wf_05a9e58f-573.
+  - repro: let the DELETE succeed, fail the sessions read that follows it; read the Clean Up dialog
+  - test-tags: UNIT
+  - root-cause: 2026-12-20T20:02:57Z @kj _cleanupParallel awaits _fetch inside the try whose catch writes Cleanup failed; the same after "Nothing left to clean up."
+  - log: 2026-12-20T20:02:57Z @kj added
+  - log: 2026-12-23T11:45:39Z @kj closed
+- [x] `DEF-PANE-412-HIDE-FRONT` **Hidden launch stays in front when no tab is current** - MINOR; after Hide, src/core/terminals.ts _showCurrentTab does nothing when shell.currentWidget is null, so the opened terminal tab stays in front; reached by a row click before the default Launcher appears after page load
+  - evidence: terminals.spec.ts:478 and click-spinner.spec.ts:752; red before, Jest at terminals.spec.ts:511 and Galata at line 801 (terminal tab stayed in front). Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run flaky.js wf_9f8fd7d9-86e.
+  - repro: load the lab, click a row before the Launcher appears, press Hide while the spinner shows
+  - test-tags: FUNCTIONAL
+  - root-cause: 2026-12-21T11:01:55Z @kj the Launcher is added while the spinner dialog is up; Dialog _evtFocus (apputils dialog.js:411-417) stops its activation focus, so the shell never makes it current
+  - log: 2026-12-21T11:01:55Z @kj added
+  - log: 2026-12-23T11:45:40Z @kj closed
 
 ## Colour store `COLO`
 
@@ -2935,3 +3006,38 @@ Test suites, lint and cross-runtime guards, and defects surfaced by review round
   - root-cause: 2026-11-04T11:00:27Z @kj undetermined; one CI occurrence with 0 failures in 20 local repetitions of the target test and no menu code in the diff
   - log: 2026-11-04T11:00:27Z @kj added; reason: the evidence spans the CI failure, the local non-reproduction counts and the probe focus data, which triage needs in full
   - log: 2026-11-04T11:51:09Z @kj rejected: not reproducible: one CI occurrence, 21 local executions passed on the same build, the focus probe shows Escape closing the menu 10/10, and the CI re-run attempt 2 is green on 81abb52; no menu code in the diff
+- [x] `DEF-GUARD-410-DEF55-HOLD` **DEF-55 browser test may never hold the Clean Up request** - MEDIUM; ui-tests/tests/panel-regressions.spec.ts DEF-55 routes '**/providers/claude/sessions'; likely cause, not confirmed: the request address carries '?<time>', the glob does not match it, the DELETE is never held and the in-flight dialog is not checked
+  - evidence: panel-regressions.spec.ts:475 DEF-55; DELETEs held 0 before the fix, 1 after; the footer-hidden mutation reddens it at panel-regressions.spec.ts:517. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run hub-cleanup.js wf_05a9e58f-573.
+  - root-cause: 2026-12-21T10:04:05Z @kj confirmed, two causes: the test pressed Cancel on the confirmation dialog, so no DELETE was sent; the DELETE address carries '?<time>' (makeRequest falls back to settings.init.cache 'no-store'), which the glob '**/providers/claude/sessions' does not match
+  - repro: count the calls of the DEF-55 route handler for the DELETE in one run of that test
+  - test-tags: FUNCTIONAL
+  - log: 2026-12-21T09:20:45Z @kj added
+  - log: 2026-12-23T11:45:40Z @kj closed
+- [x] `DEF-GUARD-411-LAUNCHER-WAIT` **Browser tests act before the default Launcher is current** - MEDIUM; ui-tests/tests/shared.ts waitIsReady does not wait for the default Launcher, which opens after the file browser's first listing; click-spinner.spec.ts:568 then reads no current widget and deepseek.spec.ts:48 sends Escape to the Launcher, leaving the menu open
+  - evidence: shared.ts:94 waitIsReady wait; removing it reddens click-spinner.spec.ts:568 3 of 5 and deepseek.spec.ts:48 1 of 5; with it 10 of 10 each. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run flaky.js wf_9f8fd7d9-86e.
+  - repro: click-spinner.spec.ts:568 and deepseek.spec.ts:48 with --repeat-each=10 at load average above 100
+  - test-tags: FUNCTIONAL
+  - root-cause: 2026-12-21T11:01:45Z @kj the late Launcher takes the focus after the test has started acting; waitIsReady waits for the splash, the shell and the panel tabs only
+  - log: 2026-12-21T11:01:45Z @kj added
+  - log: 2026-12-23T11:45:40Z @kj closed
+- [x] `DEF-GUARD-413-BRANCH-MENU` **Manage Sessions test opens the menu once** - MEDIUM; manage-sessions-mode.spec.ts openBranchyMenu right-clicks once and waits 120 s for the 'Switch and Manage Sessions' submenu; under load the branch listing misses MENU_STATE_BUDGET_MS (800 ms, src/core/panel.ts:96) and the menu opens without branch submenus, as designed
+  - evidence: manage-sessions-mode.spec.ts:243 via openBranchyMenu (manage-sessions-mode.spec.ts:98); no red record; with the listing delayed 1.5 s, 3 of 3 runs needed a second open. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run flaky.js wf_9f8fd7d9-86e.
+  - repro: full Galata suite at load average above 150; manage-sessions-mode.spec.ts:232 fails
+  - test-tags: FUNCTIONAL
+  - root-cause: 2026-12-21T11:01:56Z @kj the test treats the 800 ms menu budget as always met; a second open reads the cached branches
+  - log: 2026-12-21T11:01:56Z @kj added
+  - log: 2026-12-23T11:45:41Z @kj closed
+- [x] `DEF-GUARD-414-THEME-REDRAW` **Dot test reads across the theme redraw** - MEDIUM; ui-tests/tests/dot-theme.spec.ts:204 reads the dots right after setTheme and the font-size step; each theme load hides and shows the app, onAfterShow refreshes the panel and _render replaces every row, so a late listing lands between the test's reads; 1 failure in 125 in run 4's full suite
+  - evidence: dot-theme.spec.ts:221 ACC-PANE-269-DOT-CENTRE; unchanged test with the sessions answer held 220 ms failed 7 of 10, changed passed 10 of 10. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run flaky.js wf_9f8fd7d9-86e.
+  - repro: run the dot-theme.spec.ts:204 test with the sessions answer held 0 to 250 ms by route.continue
+  - test-tags: FUNCTIONAL
+  - root-cause: 2026-12-21T12:22:23Z @kj thememanager.js:476-481 hides and shows the app host; panel.ts:349-351 onAfterShow calls refresh, _render clears the body; the test strips the class and reads the live dot in separate round trips
+  - log: 2026-12-21T12:22:23Z @kj added
+  - log: 2026-12-23T11:45:41Z @kj closed
+- [x] `DEF-GUARD-415-INIT-WAITER` **Init waiter tests race the child under load** - MEDIUM; test_init_waiter.py failed twice in this campaign's gates at load above 100: the early_client case got '24x80' instead of '30x120' (run 5 gates), and test_init_waiter_still_waits_for_a_client saw no 1x1 marking within 10 s (conn gates); alone it passed 10 of 10
+  - evidence: test_init_waiter.py:86 and test_init_waiter.py:97; forced harnesses reproduced both failures on the old tests, '24x80' and 'never marked'; 30 of 30 runs green after. Gates: lint 0 errors 0 warnings, Jest 512 of 512, pytest 612 of 612, Galata 126 of 126, version 1.3.55. Run widen.js wf_e2321a3c-07c.
+  - repro: run make test at load average above 100; test_init_waiter.py fails about 1 in 11
+  - test-tags: UNIT
+  - root-cause: 2026-12-21T19:21:48Z @kj early_client: setwinsize runs after spawn returns, racing the child's baseline read at routes.py:92; a resize after that read is overwritten by the 1x1 marking and the timeout restores 24x80; still_waits_for_a_client: cause unknown
+  - log: 2026-12-21T19:21:48Z @kj added
+  - log: 2026-12-23T11:45:41Z @kj closed

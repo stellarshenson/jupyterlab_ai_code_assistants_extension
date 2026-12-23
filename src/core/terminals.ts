@@ -486,6 +486,15 @@ export class TerminalManager {
       );
       const token = spinner ?? own!;
       const name = launched.terminal_name;
+      // The tab in front before the terminal opens, which a Hide puts back in
+      // front. With no current widget - a Launcher added while the dialog is
+      // up is never made current, as the dialog stops its focus - it is the
+      // front tab of the first tab bar, the bar JupyterLab adds the terminal
+      // to (DEF-PANE-412).
+      const shell = this._app.shell as ILabShell;
+      const first = shell.currentWidget ?? shell.widgets('main').next().value;
+      const front =
+        first && shell.getMainAreaTabBar(first)?.currentTitle?.owner;
       // `terminal:open` shows the new terminal's tab and moves the focus into
       // it before it returns. When the user has hidden this action's dialog,
       // that focus is stopped before the shell sees it, as JupyterLab's Dialog
@@ -514,12 +523,12 @@ export class TerminalManager {
         document.removeEventListener('focus', keep, true);
       }
       if (spinnerHidden(token)) {
-        this._showCurrentTab();
+        this._showCurrentTab(front);
         left?.focus();
       }
       if (widget?.id) {
         this.remember(request.project_path, widget, tagSessionId);
-        this.focus(widget, token);
+        this.focus(widget, token, front);
       }
       return widget ?? null;
     } finally {
@@ -560,12 +569,13 @@ export class TerminalManager {
     this._wireDisposal(projectPath, widget);
   }
 
-  /** Show the current widget's tab again. Opening a terminal selects its tab,
-   * so for a hidden action the tab the user was on goes back in front
-   * (DEF-PANE-339). */
-  private _showCurrentTab(): void {
+  /** Show the current widget's tab again, or with no current widget the tab
+   * `front` that was in front before the terminal opened. Opening a terminal
+   * selects its tab, so for a hidden action the tab the user was on goes back
+   * in front (DEF-PANE-339, DEF-PANE-412). */
+  private _showCurrentTab(front?: Widget | null): void {
     const shell = this._app.shell as ILabShell;
-    const current = shell.currentWidget;
+    const current = shell.currentWidget ?? front;
     const bar = current && shell.getMainAreaTabBar(current);
     if (bar) {
       bar.currentTitle = current.title;
@@ -593,9 +603,11 @@ export class TerminalManager {
    * hides (DEF-PANE-339). Without a token no dialog stands for the action - a
    * Launcher tile launch, which runs before every action clicked after it - so
    * the terminal is activated at once, and a dialog up for a later click
-   * decides after it (DEF-PANE-345).
+   * decides after it (DEF-PANE-345). `front` is the tab in front before a
+   * launch opened `widget`, put back in front when the user hid the dialog
+   * and no widget is current (DEF-PANE-412).
    */
-  focus(widget: any, spinner?: number): void {
+  focus(widget: any, spinner?: number, front?: Widget | null): void {
     if (!widget || widget.isDisposed) {
       return;
     }
@@ -609,7 +621,7 @@ export class TerminalManager {
         // activated, and its tab, shown behind the dialog, goes back behind
         // the user's tab.
         if (spinnerTitles.size > 0) {
-          this._showCurrentTab();
+          this._showCurrentTab(front);
         } else {
           this.focus(widget);
         }

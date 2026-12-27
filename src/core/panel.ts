@@ -2633,8 +2633,7 @@ export class AssistantSessionsPanel extends Widget {
     return this._resolvedVariant()?.unsafe ? shieldIcon : undefined;
   }
 
-  /* eslint-disable jupyter/command-described-by --
-     These commands go on the private CommandRegistry built below, which only
+  /* These commands go on the private CommandRegistry built below, which only
      this panel's own row context menu reads. `describedBy` is metadata for
      the application registry's consumers - the palette, settings, other
      extensions - and none of them can see or invoke a command registered
@@ -2955,7 +2954,6 @@ export class AssistantSessionsPanel extends Widget {
 
     this._buildMenus();
   }
-  /* eslint-enable jupyter/command-described-by */
 
   /** How many forced launch variants would actually render right now. Zero
    * means every variant builds the launch the plain item already builds, so a

@@ -86,6 +86,7 @@ export default defineConfig([
             './core/callback',
             './core/icons',
             './core/panel',
+            './core/request',
             './providers'
           ]
         }

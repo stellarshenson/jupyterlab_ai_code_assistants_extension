@@ -1885,13 +1885,14 @@ Three tiers - pytest for the server core and each provider module, Jest for fron
   - log: 2026-08-27T16:49:34Z @kj added
   - log: 2026-08-27T19:43:11Z @kj closed: verified in v1.1.8
   - log: 2026-09-17T17:26:05Z @kj edited importance
-- [x] `ACC-TEST-240-LINT-CLEAN` **Lint check is clean** - MEDIUM; `jlpm run lint:check` exits 0 with 0 warnings and 0 errors; the 37 warnings at 1.3.13 are fixed at the site, with three exemptions: the callback URL placeholder, the build-time provider descriptors, and the four activation imports named in prefer-lazy-imports ignoreImports
+- [x] `ACC-TEST-240-LINT-CLEAN` **Lint check is clean** - MEDIUM; `jlpm run lint:check` exits 0 with 0 warnings and 0 errors; the 37 warnings at 1.3.13 are fixed at the site, with three exemptions: the callback URL placeholder, the build-time provider descriptors, and the five activation imports named in prefer-lazy-imports ignoreImports
   - evidence: jlpm run lint:check exits 0 with 0 warnings and 0 errors; HEAD reproduces the 37 baseline warnings (2 no-schema-enum, 31 no-untranslated-string, 4 prefer-lazy-imports); jest 453/453; schema regeneration byte-identical across runs; verifier found 0 issues
   - test: run `jlpm run lint:check`; expect exit 0, 0 warnings, 0 errors
   - test-tags: MANUAL
   - log: 2026-11-04T12:47:24Z @kj added
   - log: 2026-11-04T12:56:56Z @kj closed: fixed in the lint-warnings workflow
   - log: 2026-11-04T18:06:26Z @kj edited text "`jlpm run lint:check` exits 0 with 0 warnings and 0 errors; the 37 warnings at 1.3.13 are fixed at the site, exempting only the callback URL placeholder and the build-time provider descriptors" -> "`jlpm run lint:check` exits 0 with 0 warnings and 0 errors; the 37 warnings at 1.3.13 are fixed at the site, with three exemptions: the callback URL placeholder, the build-time provider descriptors, and the four activation imports named in prefer-lazy-imports ignoreImports"
+  - log: 2026-12-27T23:25:56Z @kj edited text "`jlpm run lint:check` exits 0 with 0 warnings and 0 errors; the 37 warnings at 1.3.13 are fixed at the site, with three exemptions: the callback URL placeholder, the build-time provider descriptors, and the four activation imports named in prefer-lazy-imports ignoreImports" -> "`jlpm run lint:check` exits 0 with 0 warnings and 0 errors; the 37 warnings at 1.3.13 are fixed at the site, with three exemptions: the callback URL placeholder, the build-time provider descriptors, and the five activation imports named in prefer-lazy-imports ignoreImports"
 - [x] `ACC-TEST-259-FAKE-CLIS` **Fake agy and copilot in the suites** - HIGH; pytest and Galata run both providers from a fake binary on the test server's PATH and a sample store in the layout measured on agy 1.5.9 and copilot 1.0.112; a fake start writes what the real start writes; the real stores under ~ are never read or written
   - evidence: fake copilot start writes the 9 measured workspace.yaml keys in copilot order, the inuse lock and hold, no events.jsonl; ~/.copilot untouched by the suites; pytest 589, jest 468, Galata 118/118 at v1.3.31
   - test: make test and Galata green on a host with no agy or copilot on PATH
@@ -2026,7 +2027,7 @@ Launcher tiles that open an assistant in the file browser's current folder
   - log: 2026-08-27T16:49:34Z @kj added
   - log: 2026-08-27T19:43:11Z @kj closed: verified in v1.1.8
   - log: 2026-09-17T17:26:05Z @kj edited importance
-- [x] `ACC-LNCH-156` **Section after Other** - MEDIUM; every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.6.0
+- [x] `ACC-LNCH-156` **Section after Other** - MEDIUM; every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.7.0
   - evidence: launcher.spec.ts categoryRank case (rank 200, above Other's 100, finite) and ui-tests launcher-tiles.spec.ts ACC-LNCH-156 case asserting Other before AI Assistants in the section titles; Galata 41/41, Jest 159/159 at v1.1.11
   - test: open the Launcher, assert the AI Assistants header sits below the Other header
   - test-tags: E2E
@@ -2037,6 +2038,7 @@ Launcher tiles that open an assistant in the file browser's current folder
   - log: 2026-08-27T21:19:51Z @kj reopened: re-verify the new placement
   - log: 2026-08-27T21:26:04Z @kj closed: verified in v1.1.11
   - log: 2026-09-17T17:26:05Z @kj edited importance
+  - log: 2026-12-27T23:25:56Z @kj edited text "every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.6.0" -> "every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.7.0"
 - [x] `ACC-LNCH-157` **Launcher tab replaced by the terminal** - MEDIUM; the tile command resolves to the terminal widget, so the Launcher tab closes and the terminal takes its place, as notebook tiles do
   - evidence: launcher-tiles.spec.ts: .jp-Launcher count drops to 0 and .jp-Terminal is current after the click; screenshot launcher-click-new-terminal.png
   - test: click a tile, assert the Launcher tab is gone and the terminal tab is current
@@ -2051,13 +2053,15 @@ Launcher tiles that open an assistant in the file browser's current folder
   - log: 2026-08-27T16:49:34Z @kj added
   - log: 2026-08-27T19:43:11Z @kj closed: verified in v1.1.8
   - log: 2026-09-17T17:26:05Z @kj edited importance
-- [x] `ACC-LNCH-159` **Dependencies declared** - MEDIUM; pyproject.toml lists jupyterlab-basic-terminal-extension as a runtime dependency (the coupling is the command id string, no npm dependency); package.json lists @jupyterlab/launcher ^4.6.0
-  - evidence: package.json @jupyterlab/launcher ^4.6.0; pyproject.toml jupyterlab-basic-terminal-extension>=1.0.7; no npm dependency on the sibling
+- [x] `ACC-LNCH-159` **Dependencies declared** - MEDIUM; pyproject.toml lists jupyterlab-basic-terminal-extension as a runtime dependency (the coupling is the command id string, no npm dependency); package.json lists @jupyterlab/launcher ^4.7.0
+  - evidence: package.json @jupyterlab/launcher ^4.7.0; pyproject.toml jupyterlab-basic-terminal-extension>=1.0.7; no npm dependency on the sibling
   - test: grep both manifests
   - test-tags: MANUAL
   - log: 2026-08-27T16:49:34Z @kj added
   - log: 2026-08-27T19:43:11Z @kj closed: verified in v1.1.8
   - log: 2026-09-17T17:26:05Z @kj edited importance
+  - log: 2026-12-27T23:25:57Z @kj edited text "pyproject.toml lists jupyterlab-basic-terminal-extension as a runtime dependency (the coupling is the command id string, no npm dependency); package.json lists @jupyterlab/launcher ^4.6.0" -> "pyproject.toml lists jupyterlab-basic-terminal-extension as a runtime dependency (the coupling is the command id string, no npm dependency); package.json lists @jupyterlab/launcher ^4.7.0"
+  - log: 2026-12-27T23:25:58Z @kj edited evidence "package.json @jupyterlab/launcher ^4.6.0; pyproject.toml jupyterlab-basic-terminal-extension>=1.0.7; no npm dependency on the sibling" -> "package.json @jupyterlab/launcher ^4.7.0; pyproject.toml jupyterlab-basic-terminal-extension>=1.0.7; no npm dependency on the sibling"
 - [x] `ACC-LNCH-162` **Design document in sync with the implementation** - MEDIUM; docs/design-launcher.md describes the shipped mechanism - command ids, route path and payload, dependency pins, edge behaviour; a change to any of them in code lands in the document in the same commit
   - evidence: docs/design-launcher.md updated by every lane and round; round-4 architect SHIP on doc-vs-code
   - test: diff each named identifier in docs/design-launcher.md against src/ and the Python routes after every launcher change

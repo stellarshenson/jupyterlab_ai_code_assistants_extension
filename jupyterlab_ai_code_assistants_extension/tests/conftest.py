@@ -7,9 +7,12 @@ Two invariants hold for every test in this package:
   (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``, ``KIMI_CODE_HOME``, ``DSH_HOME``,
   ``COPILOT_HOME``, and ``HOME`` for Gemini and Antigravity, which resolve
   their roots from the home directory like their CLIs do)
-* no test spawns an assistant CLI - the one listing path that would
-  (``claude agents --json``, on every sessions poll) is stubbed out, so a
-  wedged or absent binary cannot slow or fail the suite
+* no test spawns an assistant CLI - the one path that would
+  (``claude agents --json``: the sessions listing starts a background refresh
+  when the shared roster snapshot is stale, while the context menu's branches
+  fetch serves the same snapshot without refreshing and spawns synchronously
+  only when no snapshot exists) is stubbed out, so a wedged or absent binary
+  cannot slow or fail the suite
 """
 from __future__ import annotations
 
@@ -60,10 +63,14 @@ def scratch_stores(tmp_path, monkeypatch):
     # without it, so the scratch harness stands provisioned the way the UI
     # suite's does; the refusal test unmounts it itself.
     (scratch / "dsh" / "profiles" / "tui").mkdir(parents=True, exist_ok=True)
-    # The background-agent roster is the only listing path that shells out.
+    # The background-agent roster is the only listing path that shells out;
+    # its refresh is stubbed and the shared snapshot state reset per test.
     monkeypatch.setattr(claude_provider, "bg_agents", lambda binary=None: {})
     monkeypatch.setattr(claude_provider, "_bg_agents_refresh", lambda binary=None: {})
     monkeypatch.setattr(claude_provider, "bg_agents_cached", lambda: {})
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+    monkeypatch.setattr(claude_provider, "_bg_agents_epoch", 0)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refreshing", False)
     # A real ``claude stop`` would end a real agent; a test that needs the stop
     # to succeed says so.
     monkeypatch.setattr(claude_provider, "stop_bg_agent", lambda *_a: False)

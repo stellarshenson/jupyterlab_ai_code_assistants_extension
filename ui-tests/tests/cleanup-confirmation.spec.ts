@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 
 import { expect, test } from '@jupyterlab/galata';
@@ -30,6 +31,59 @@ const HINT = '.jp-AiAssistantsPanel-cleanupHint';
 const shotPath = (name: string): string =>
   path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
+interface SavedTranscript {
+  file: string;
+  content: Buffer;
+  atime: Date;
+  mtime: Date;
+}
+
+/** The seeded Claude project directory holding one fixture transcript. */
+function projectDir(seeded: string): string {
+  const projects = path.join(
+    String(process.env.JLAB_TEST_SCRATCH),
+    'home',
+    '.claude',
+    'projects'
+  );
+  for (const name of fs.readdirSync(projects)) {
+    const directory = path.join(projects, name);
+    if (fs.existsSync(path.join(directory, seeded))) {
+      return directory;
+    }
+  }
+  throw new Error(`no seeded project holding ${seeded}`);
+}
+
+/** Save a project's transcripts so the cleanup's deletions can be undone: the
+ * suite shares one server and scratch store, so a repeated run (--repeat-each)
+ * or a later spec must still find the fixtures seeded. */
+function saveTranscripts(directory: string): SavedTranscript[] {
+  return fs
+    .readdirSync(directory)
+    .filter(name => name.endsWith('.jsonl'))
+    .map(name => {
+      const file = path.join(directory, name);
+      const stat = fs.statSync(file);
+      return {
+        file,
+        content: fs.readFileSync(file),
+        atime: stat.atime,
+        mtime: stat.mtime
+      };
+    });
+}
+
+let savedTranscripts: SavedTranscript[] = [];
+
+test.afterEach(() => {
+  for (const entry of savedTranscripts) {
+    fs.writeFileSync(entry.file, entry.content);
+    fs.utimesSync(entry.file, entry.atime, entry.mtime);
+  }
+  savedTranscripts = [];
+});
+
 /** Right-click one project's row, open Clean Up, and return the modal with the
  * branch list its own fetch answered - the list its removal deletes. */
 async function openCleanup(page: any, project: string) {
@@ -44,8 +98,8 @@ async function openCleanup(page: any, project: string) {
   await expect(menu).toBeVisible();
   // The menu fetches the branch list itself. Wait for that fetch to land, so
   // the `/branches` response awaited below is the confirmation's own: the
-  // warning, or its absence, is decided from that response, and asserting
-  // "no warning" before it arrives would pass whatever the rule.
+  // confirmation waits for its list before opening, and the dialog that
+  // appears is built once from that response (warning, hint and button label).
   await expect(
     menu.locator('.lm-Menu-item', { hasText: 'Switch and Manage Sessions' })
   ).toBeVisible();
@@ -77,7 +131,7 @@ async function expectNamedHint(
 ): Promise<void> {
   const hint = dialog.locator(HINT);
   await expect(hint).toBeVisible();
-  // A live region, so the restatement with the short ids is announced
+  // A live region carrying the short ids from creation
   // (DEF-PANE-374-HINT-ANNOUNCE).
   await expect(hint).toHaveAttribute('role', 'status');
   for (const branch of branches) {
@@ -89,6 +143,10 @@ async function expectNamedHint(
 test('ACC-PANE-221, ACC-PANE-222, ACC-PANE-233 and ACC-PANE-236 - Clean Up warns of a newer removed conversation, names the sessions it removes, and arms Remove', async ({
   page
 }) => {
+  savedTranscripts = [
+    ...saveTranscripts(projectDir('extra-new.jsonl')),
+    ...saveTranscripts(projectDir('extra-old.jsonl'))
+  ];
   await page.goto();
   await openPanelTab(page, 'claude');
 

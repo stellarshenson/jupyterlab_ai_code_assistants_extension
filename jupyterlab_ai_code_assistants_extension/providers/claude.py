@@ -30,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -102,10 +103,32 @@ REMOTE_CONTROL_FRESH_MS = 3_600_000  # 1 hour
 # poll must never hang on a wedged CLI - on timeout the panel degrades to "no
 # background agents", which is the safe direction: a plain ``--resume``.
 BG_AGENTS_TIMEOUT_S = 5.0
-# Display surfaces (the context menu's branches fetch) may serve a roster this
-# old instead of spawning on the click path. Just over the panel's 30s sessions
-# poll, which refreshes the cache - so a menu open between polls is spawn-free
-# AND its markers agree with the row chips (same snapshot).
+# Policy: only the sessions listing (polled every 30s by the panel) starts a
+# background refresh; the context menu serves an existing snapshot as is and
+# refreshes synchronously only when none exists. A snapshot at most this old is
+# fresh, served as is and starts nothing; a stale one is served immediately
+# while ONE background refresh starts; only an absent snapshot refreshes
+# synchronously. This threshold is the largest that keeps every served
+# snapshot within BG_AGENTS_CACHE_MAX_AGE_S: a poll finding the snapshot fresh
+# at age a starts no refresh, the next poll 30s later serves age a + 30 and
+# starts a refresh that may take up to BG_AGENTS_TIMEOUT_S (5s), so reads
+# during that refresh serve up to a + 30 + 5 = a + 35. Only a = 0 stays within
+# 35s, so the threshold is 0.0s: every snapshot older than the read's instant
+# is stale, and every such listing read starts the background refresh
+# (single-flight coalesces concurrent reads). The bound assumes the 30s poll
+# keeps running and a refresh completes within BG_AGENTS_TIMEOUT_S plus small
+# scheduling slack (a subprocess timeout can return a few milliseconds past
+# the ceiling); after a long idle the first listing read serves the stale
+# snapshot once and starts the refresh for the next listing poll.
+BG_AGENTS_STALE_AFTER_S = 0.0
+# Oldest snapshot a read serves while the 30s poll keeps running and each
+# refresh completes within BG_AGENTS_TIMEOUT_S: one 30s poll interval plus the
+# 5s refresh ceiling (35s), for a read that lands while a refresh started at
+# the poll is still running; a refresh that overruns the ceiling by scheduling
+# slack extends that read's age by the overrun. With
+# BG_AGENTS_STALE_AFTER_S = 0, a stale listing read that starts a refresh is
+# the first one after the stamp (the 30s poll guarantees one within 30s), so
+# the old snapshot it serves is at most 30s old.
 BG_AGENTS_CACHE_MAX_AGE_S = 35.0
 # Ceiling on ``claude stop <short>`` (measured 0.55s). A stop that has not
 # answered by then is treated as failed, and the launch attaches instead.
@@ -513,6 +536,169 @@ def _decode_dirname(name: str) -> str:
 # ------------------------------------------------------------ pid files, bg
 
 
+# Parsed ``sessions/<pid>.json`` fields: ``root -> path -> (mtime_ns, size,
+# fields)``. The directory holds tens of thousands of records that rarely
+# move, so the shared scan in ``_pid_record_fields_cached`` stats each file and
+# parses only the ones whose (mtime, size) changed. The pid maps and the
+# conversation-liveness check both read these fields instead of parsing again;
+# their liveness and freshness decisions are still recomputed from the cached
+# fields on every call, because either can change while the file stands still.
+# Entries are dropped on every scan for files that no longer exist.
+_pid_record_cache: dict[str, dict[str, tuple[int, int, object]]] = {}
+# Serialises scans across executor threads: a concurrent listing or liveness
+# check then shares the cache instead of parsing the same records again, and a
+# prune cannot drop entries a sibling scan just read.
+_pid_record_lock = threading.Lock()
+
+
+def _pid_record_fields(data: dict) -> tuple:
+    """The fields the pid maps and conversation liveness read, normalised once
+    when the file is parsed.
+
+    Caching this tuple rather than the whole JSON record keeps tens of
+    thousands of dead pid records from holding their full payload in memory
+    and spares every caller the same dictionary lookups; (mtime, size)
+    invalidation re-extracts it whenever the file changes.
+    """
+    # Type-checked like every neighbouring field, and for a blunter reason:
+    # this one is COMPARED and SUBTRACTED by the state map, so a string here -
+    # an ISO timestamp from a future or older CLI, in a directory Claude never
+    # prunes - raises out of the executor and 500s the whole listing, for
+    # every project, on every poll, until the file is found by hand. A value
+    # that is not a number is no timestamp at all.
+    updated_at = data.get("updatedAt") or data.get("startedAt") or 0
+    if not isinstance(updated_at, (int, float)) or isinstance(updated_at, bool):
+        updated_at = 0
+    name = data.get("name")
+    return (
+        data.get("cwd"),
+        updated_at,
+        data.get("pid"),
+        name if isinstance(name, str) else None,
+        data.get("bridgeSessionId"),
+        data.get("entrypoint"),
+        data.get("sessionId"),
+    )
+
+
+def _pid_record_fields_cached(root: Path) -> list[tuple] | None:
+    """Every parsed ``sessions/*.json`` record's cached fields, under one lock.
+
+    The shared scan behind :func:`_pid_maps` and :func:`_conversation_is_live`:
+    each directory entry ending in ``.json`` - dotfiles included, the same set
+    ``glob("*.json")`` selected - is stat'ed, served from the memo under
+    ``root`` when ``(st_mtime_ns, st_size)`` still match, parsed and memoised
+    when new or changed, and dropped when its file vanished. Malformed or
+    non-dict records are memoised as ``None`` and left out of the result.
+    Returns ``None`` and clears the memo for ``root`` when the sessions
+    directory is missing or cannot be scanned.
+    """
+    root_key = str(root)
+    sessions_dir = root / SESSIONS_DIRNAME
+    with _pid_record_lock:
+        if not sessions_dir.is_dir():
+            _pid_record_cache.pop(root_key, None)
+            return None
+        cache = _pid_record_cache.setdefault(root_key, {})
+        seen: set[str] = set()
+        try:
+            with os.scandir(sessions_dir) as iterator:
+                entries = [e for e in iterator if e.name.endswith(".json")]
+        except OSError:
+            _pid_record_cache.pop(root_key, None)
+            return None
+        records: list[tuple] = []
+        for entry in entries:
+            path_key = entry.path
+            seen.add(path_key)
+            try:
+                st = entry.stat()
+            except OSError:
+                cache.pop(path_key, None)
+                continue
+            cached = cache.get(path_key)
+            if (
+                cached is not None
+                and cached[0] == st.st_mtime_ns
+                and cached[1] == st.st_size
+            ):
+                fields = cached[2]
+            else:
+                data = load_json(Path(path_key))
+                fields = _pid_record_fields(data) if isinstance(data, dict) else None
+                cache[path_key] = (st.st_mtime_ns, st.st_size, fields)
+            if fields is not None:
+                records.append(fields)
+        for gone in cache.keys() - seen:
+            del cache[gone]
+    return records
+
+
+def _pid_maps(
+    root: Path,
+) -> tuple[dict[str, dict], dict[str, list[dict]]]:
+    """Build the session-state and live-terminal maps in one pass.
+
+    :func:`_pid_record_fields_cached` owns the scan and the parsed-record
+    memo under ``root``: a changed, added or vanished file is re-read, picked
+    up or dropped, and an unchanged one is never parsed again. Both maps apply
+    the same field checks as before, and their derived decisions (pid liveness,
+    Linux process identity, bridge freshness) are taken per call from the
+    cached fields.
+    """
+    states: dict[str, dict] = {}
+    live_by_cwd: dict[str, list[dict]] = {}
+    records = _pid_record_fields_cached(root)
+    if records is None:
+        return states, live_by_cwd
+    now_ms = int(time.time() * 1000)
+    for fields in records:
+        cwd, updated_at, pid, name, bridge, entrypoint, session_id = fields
+        alive: bool | None = None
+
+        if isinstance(cwd, str):
+            previous = states.get(cwd)
+            if previous is None or previous["updated_at"] < updated_at:
+                if alive is None:
+                    alive = isinstance(pid, int) and pid_alive(pid)
+                # A live pid alone is NOT remote control - Claude writes a
+                # pid file for every interactive session. The bridge link
+                # is the non-null ``bridgeSessionId``, and it outlives the
+                # bridge itself, so the record has to be fresh as well.
+                fresh = (now_ms - updated_at) <= REMOTE_CONTROL_FRESH_MS
+                states[cwd] = {
+                    "updated_at": updated_at,
+                    "name": name,
+                    "remote_control": bool(
+                        alive and isinstance(bridge, str) and bridge and fresh
+                    ),
+                }
+
+        # The cheap fields first: most records in this directory are agent
+        # runs, and ``pid_alive`` and the identity read are syscalls per
+        # record.
+        if entrypoint not in (None, "cli"):
+            continue
+        if not is_safe_segment(session_id):
+            continue
+        if not isinstance(cwd, str) or not cwd:
+            continue
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            continue
+        if alive is None:
+            alive = pid_alive(pid)
+        if not alive:
+            continue
+        # Where the identity read cannot answer, pid-alive is the only
+        # signal.
+        if sys.platform == "linux" and not _is_claude_process(pid):
+            continue
+        live_by_cwd.setdefault(cwd, []).append(
+            {"session_id": session_id, "updated_at": updated_at}
+        )
+    return states, live_by_cwd
+
+
 def _session_state_by_cwd(root: Path) -> dict[str, dict]:
     """Map ``cwd`` to the newest ``sessions/<pid>.json`` record for it.
 
@@ -521,48 +707,7 @@ def _session_state_by_cwd(root: Path) -> dict[str, dict]:
     pid files name one cwd the highest ``updatedAt`` wins, so the row reflects
     the most recently active session of that project.
     """
-    by_cwd: dict[str, dict] = {}
-    sessions_dir = root / SESSIONS_DIRNAME
-    if not sessions_dir.is_dir():
-        return by_cwd
-
-    now_ms = int(time.time() * 1000)
-    for entry in sessions_dir.glob("*.json"):
-        data = load_json(entry)
-        if not isinstance(data, dict):
-            continue
-        cwd = data.get("cwd")
-        if not isinstance(cwd, str):
-            continue
-        # Type-checked like every neighbouring field, and for a blunter
-        # reason: this one is COMPARED and SUBTRACTED below, so a string here -
-        # an ISO timestamp from a future or older CLI, in a directory Claude
-        # never prunes - raises out of the executor and 500s the whole
-        # listing, for every project, on every poll, until the file is found
-        # by hand. A value that is not a number is no timestamp at all.
-        updated_at = data.get("updatedAt") or data.get("startedAt") or 0
-        if not isinstance(updated_at, (int, float)) or isinstance(updated_at, bool):
-            updated_at = 0
-        previous = by_cwd.get(cwd)
-        if previous is not None and previous["updated_at"] >= updated_at:
-            continue
-        pid = data.get("pid")
-        live = isinstance(pid, int) and pid_alive(pid)
-        name = data.get("name") if isinstance(data.get("name"), str) else None
-        # A live pid alone is NOT remote control - Claude writes a pid file for
-        # every interactive session. The bridge link is the non-null
-        # ``bridgeSessionId``, and it outlives the bridge itself, so the record
-        # has to be fresh as well.
-        bridge = data.get("bridgeSessionId")
-        fresh = (now_ms - updated_at) <= REMOTE_CONTROL_FRESH_MS
-        by_cwd[cwd] = {
-            "updated_at": updated_at,
-            "name": name,
-            "remote_control": bool(
-                live and isinstance(bridge, str) and bridge and fresh
-            ),
-        }
-    return by_cwd
+    return _pid_maps(root)[0]
 
 
 def _is_claude_process(pid: int) -> bool:
@@ -614,39 +759,7 @@ def _live_terminal_by_cwd(root: Path) -> dict[str, list[dict]]:
     one project can have several live terminals and every conversation they
     run has to stay out of Clean Up (DEF-SERV-358).
     """
-    by_cwd: dict[str, list[dict]] = {}
-    sessions_dir = root / SESSIONS_DIRNAME
-    if not sessions_dir.is_dir():
-        return by_cwd
-    for entry in sessions_dir.glob("*.json"):
-        data = load_json(entry)
-        if not isinstance(data, dict):
-            continue
-        # The cheap fields first: most records in this directory are agent
-        # runs, and ``pid_alive`` and the identity read are syscalls per record.
-        if data.get("entrypoint") not in (None, "cli"):
-            continue
-        session_id = data.get("sessionId")
-        if not is_safe_segment(session_id):
-            continue
-        cwd = data.get("cwd")
-        if not isinstance(cwd, str) or not cwd:
-            continue
-        pid = data.get("pid")
-        if not isinstance(pid, int) or isinstance(pid, bool) or not pid_alive(pid):
-            continue
-        # Where the identity read cannot answer, pid-alive is the only signal.
-        if sys.platform == "linux" and not _is_claude_process(pid):
-            continue
-        # Type-checked for the reason ``_session_state_by_cwd`` records: the
-        # value is compared, and a string here 500s the whole listing.
-        updated_at = data.get("updatedAt") or data.get("startedAt") or 0
-        if not isinstance(updated_at, (int, float)) or isinstance(updated_at, bool):
-            updated_at = 0
-        by_cwd.setdefault(cwd, []).append(
-            {"session_id": session_id, "updated_at": updated_at}
-        )
-    return by_cwd
+    return _pid_maps(root)[1]
 
 
 def _live_conversations(
@@ -763,34 +876,96 @@ def bg_agents(binary: str | None = None) -> dict[str, str]:
     return owned
 
 
-# Last ``bg_agents()`` snapshot: (monotonic stamp, roster).
+# Last ``bg_agents()`` snapshot: (monotonic stamp, roster). A successful stop
+# bumps ``_bg_agents_epoch``: a refresh reads it before spawning and stamps only
+# when it still matches, so a pre-stop roster cannot reappear. The lock guards
+# the epoch, snapshot writes and the single-flight flag.
 _bg_agents_cache: tuple[float, dict[str, str]] | None = None
+_bg_agents_epoch = 0
+_bg_agents_refreshing = False
+_bg_agents_lock = threading.Lock()
 
 
 def _bg_agents_refresh(binary: str | None = None) -> dict[str, str]:
-    """Spawn ``bg_agents()`` and stamp the snapshot."""
+    """Spawn ``bg_agents()`` synchronously and stamp the snapshot.
+
+    Called for an absent snapshot by either reader and by the background
+    worker. The epoch is read before the spawn; a successful stop bumps it, so
+    a refresh that straddles a stop returns its roster to this caller without
+    stamping it.
+    """
     global _bg_agents_cache
+    with _bg_agents_lock:
+        epoch = _bg_agents_epoch
     result = bg_agents(binary)
-    _bg_agents_cache = (time.monotonic(), result)
+    with _bg_agents_lock:
+        if epoch == _bg_agents_epoch:
+            _bg_agents_cache = (time.monotonic(), result)
     return result
 
 
-def bg_agents_cached() -> dict[str, str]:
-    """``bg_agents()``, served from the last snapshot when young enough.
+def _bg_agents_worker() -> None:
+    """Run one background refresh and always release the single-flight flag."""
+    global _bg_agents_refreshing
+    try:
+        _bg_agents_refresh()
+    except Exception:
+        pass
+    finally:
+        with _bg_agents_lock:
+            _bg_agents_refreshing = False
 
-    A context menu must open in the sub-100ms band, but its branch markers
-    would otherwise spawn the CLI on the click path. The sessions poll refreshes
-    the snapshot every 30s anyway, so a menu open between polls is served
-    spawn-free AND its markers agree with the row chips - same snapshot. A stale
-    or absent snapshot falls through to a real spawn.
+
+def _bg_agents_start_refresh() -> threading.Thread | None:
+    """Start one daemon refresh thread unless one is already in flight.
+
+    Only ``bg_agents_cached()`` - the sessions listing path - calls this.
+    Returns the thread it started, or None when a refresh is already running.
+    Tests capture the return value to join it.
+    """
+    global _bg_agents_refreshing
+    with _bg_agents_lock:
+        if _bg_agents_refreshing:
+            return None
+        _bg_agents_refreshing = True
+    thread = threading.Thread(
+        target=_bg_agents_worker,
+        name="claude-bg-agents-refresh",
+        daemon=True,
+    )
+    try:
+        thread.start()
+    except Exception:
+        with _bg_agents_lock:
+            _bg_agents_refreshing = False
+        return None
+    return thread
+
+
+def bg_agents_cached() -> dict[str, str]:
+    """``bg_agents()`` for the sessions listing, served from the shared snapshot.
+
+    Only the sessions listing - polled every 30s by the panel - calls this, so
+    it alone triggers a background refresh. A fresh snapshot (age at most
+    BG_AGENTS_STALE_AFTER_S = 0s: stamped at the read's own instant) is served
+    as is and starts nothing; a stale one is served immediately while ONE
+    background refresh starts; only an absent snapshot refreshes synchronously.
+    While the 30s poll keeps running and each refresh completes within
+    BG_AGENTS_TIMEOUT_S plus small scheduling slack, this keeps every served
+    snapshot within BG_AGENTS_CACHE_MAX_AGE_S (35s): the stale read that starts
+    a refresh is the first listing read after the stamp, at most 30s later,
+    and a read landing while its refresh runs serves at most 30 + 5 = 35s.
+    After a long idle the first
+    listing read serves the stale snapshot once and starts the refresh for the
+    next listing poll. The context menu reads ``_bg_agents_cache`` directly
+    and never calls this, so it starts no background refresh.
     """
     snapshot = _bg_agents_cache
-    if (
-        snapshot is not None
-        and time.monotonic() - snapshot[0] <= BG_AGENTS_CACHE_MAX_AGE_S
-    ):
-        return snapshot[1]
-    return _bg_agents_refresh()
+    if snapshot is None:
+        return _bg_agents_refresh()
+    if time.monotonic() - snapshot[0] > BG_AGENTS_STALE_AFTER_S:
+        _bg_agents_start_refresh()
+    return snapshot[1]
 
 
 def stop_bg_agent(binary: str, short: str, session_id: str) -> bool:
@@ -805,10 +980,11 @@ def stop_bg_agent(binary: str, short: str, session_id: str) -> bool:
     records, because a zero exit is not enough: a record that still names a
     live process is exactly what makes ``--resume`` refuse the conversation.
 
-    The roster snapshot is dropped on success, so the next menu fetch does not
-    mark the conversation as agent-held for up to 35s after it stopped.
+    The roster snapshot is dropped and the generation bumped on success, so a
+    refresh that began before the stop cannot stamp a pre-stop roster and the
+    next read refreshes synchronously.
     """
-    global _bg_agents_cache
+    global _bg_agents_cache, _bg_agents_epoch
     try:
         import pty
 
@@ -831,7 +1007,9 @@ def stop_bg_agent(binary: str, short: str, session_id: str) -> bool:
         os.close(leader)
     if proc.returncode != 0 or _conversation_is_live(session_id):
         return False
-    _bg_agents_cache = None
+    with _bg_agents_lock:
+        _bg_agents_epoch += 1
+        _bg_agents_cache = None
     return True
 
 
@@ -909,15 +1087,18 @@ def _conversation_is_live(session_id: str) -> bool:
     the file in; this is the cheaper first line of the same defence, and the
     two together are why a launch of a conversation held elsewhere is a no-op
     rather than a corruption.
+
+    Shares :func:`_pid_record_fields_cached` with the pid maps, so an unchanged
+    record is parsed at most once across both and a warm call parses nothing;
+    pid liveness is still checked per call. Every record counts whatever its
+    entrypoint, cwd or session-id shape, wider than the maps' filters.
     """
-    sessions_dir = claude_dir() / SESSIONS_DIRNAME
-    if not sessions_dir.is_dir():
+    records = _pid_record_fields_cached(claude_dir())
+    if records is None:
         return False
-    for entry in sessions_dir.glob("*.json"):
-        data = load_json(entry)
-        if not isinstance(data, dict) or data.get("sessionId") != session_id:
+    for _cwd, _updated_at, pid, _name, _bridge, _entrypoint, recorded_id in records:
+        if recorded_id != session_id:
             continue
-        pid = data.get("pid")
         if isinstance(pid, int) and pid_alive(pid):
             return True
     return False
@@ -1321,12 +1502,15 @@ class ClaudeStore(SessionStore):
             return []
 
         pins = state.load_state(self.provider_id)["pins"]
-        states = _session_state_by_cwd(claude_dir())
-        # One terminal scan per poll, shared by every row.
-        live_by_cwd = _live_terminal_by_cwd(claude_dir())
-        # One lookup per poll, shared by every row - and this poll IS what keeps
-        # the snapshot fresh for the cache-served branches path.
-        bg_owned = _bg_agents_refresh()
+        # One pid-record scan per poll builds both maps, shared by every row.
+        states, live_by_cwd = _pid_maps(claude_dir())
+        # The shared roster snapshot: served at once, with one background
+        # refresh started when stale and a synchronous one only when absent.
+        # This is the only path that starts a background refresh, so the
+        # panel's 30s poll sets the refresh phase; the context menu reads the
+        # snapshot without triggering. The launch path reads ``bg_agents()``
+        # live, so this only feeds the row's display marker.
+        bg_owned = bg_agents_cached()
 
         rows: list[dict] = []
         for project_dir in sorted(projects_dir.iterdir()):
@@ -1433,8 +1617,12 @@ class ClaudeStore(SessionStore):
 
         The label prefers the branch's own ``custom-title`` record, then the
         index summary, then the first 8 characters of its id. ``bg_id`` is
-        filled only when ``include_extras`` is set, and then from the
-        poll-refreshed snapshot, so the context-menu open stays spawn-free.
+        filled only when ``include_extras`` is set, and then from the shared
+        roster snapshot: a snapshot present (fresh or stale) is served as is
+        without spawning or starting a background refresh, so the context-menu
+        open never waits on the CLI, never shifts the refresh phase and its
+        markers match the row chips; only an absent snapshot refreshes
+        synchronously.
         """
         project_dir = self._project_dir(encoded_path)
         if project_dir is None:
@@ -1472,7 +1660,15 @@ class ClaudeStore(SessionStore):
             if p.stem != current and _has_conversation(p)
         ]
         jsonls.sort(key=_activity_ms, reverse=True)
-        bg_owned = bg_agents_cached() if include_extras else {}
+        # The menu reads the shared snapshot as is: only the sessions listing
+        # starts a background refresh, so a menu open never spawns while a
+        # snapshot exists and never shifts the refresh phase.
+        bg_owned = {}
+        if include_extras:
+            snapshot = _bg_agents_cache
+            bg_owned = (
+                snapshot[1] if snapshot is not None else _bg_agents_refresh()
+            )
         branches = [
             {
                 "session_id": jsonl.stem,

@@ -2872,10 +2872,9 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     }))
   });
 
-  it('opens at once and warns when the branch list lands later', async () => {
+  it('waits for the branch list, then opens once with the count, ids, warning and arm', async () => {
     const now = Date.now();
     let release: ((value: any) => void) | undefined;
-    // The request layer allows 60 s: the question must not wait for it.
     request.mockImplementationOnce(
       () => new Promise(resolve => (release = resolve))
     );
@@ -2886,53 +2885,75 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     });
 
     const done = (panel as any)._cleanupParallel(row) as Promise<void>;
-    await openButtons();
-    // Up already, on the row's own count.
-    expect(document.querySelector('.jp-Dialog-body')!.textContent).toContain(
-      '2 parallel sessions'
-    );
-    // The restated question is announced politely.
-    expect(
-      document.querySelector('.jp-Dialog-body p')!.getAttribute('role')
-    ).toBe('status');
-    // The hint is a live region too, because the fetch restates it with the
-    // short ids (DEF-PANE-374-HINT-ANNOUNCE).
-    const hint = document.querySelector('.jp-AiAssistantsPanel-cleanupHint')!;
-    expect(hint.getAttribute('role')).toBe('status');
-    // The Widget body leaves showDialog no string to name the dialog from, so
-    // the name is set here and carries the question on screen.
-    expect(
-      document.querySelector('.jp-Dialog')!.getAttribute('aria-label')
-    ).toContain('Remove 2 parallel sessions from "ledger-tools"?');
-
-    // The list lands while the dialog is open: the count becomes the list's
-    // and the newer conversation adds the warning.
-    release!(branches([now - HOUR]));
     await flush();
-    expect(document.querySelector('.jp-Dialog-body')!.textContent).toContain(
-      'Remove 1 parallel session from'
-    );
+    // The branch list is still out: no confirmation is shown, so there is
+    // nothing on screen to restate when it lands.
+    expect(document.querySelector('.jp-Dialog')).toBeNull();
+
+    // The list lands with one newer conversation, not the two the row
+    // claimed: the dialog opens once, built from that list.
+    release!(branches([now - HOUR]));
+    await openButtons();
+    expect(document.querySelectorAll('.jp-Dialog')).toHaveLength(1);
+    const question = document.querySelector('.jp-Dialog-body p')!;
+    const hint = document.querySelector('.jp-AiAssistantsPanel-cleanupHint')!;
     const warning = document.querySelector(
       '.jp-AiAssistantsPanel-cleanupWarning'
     )!;
+    const accept = document.querySelector<HTMLButtonElement>(
+      '.jp-Dialog-button.jp-mod-accept'
+    )!;
+    expect(question.textContent).toBe(
+      'Remove 1 parallel session from "ledger-tools"?'
+    );
+    // Announced politely; the warning keeps role=alert for the case that
+    // needs attention.
+    expect(question.getAttribute('role')).toBe('status');
+    // The hint is a live region carrying the short ids from creation
+    // (DEF-PANE-374-HINT-ANNOUNCE).
+    expect(hint.getAttribute('role')).toBe('status');
+    expect(hint.textContent).toBe(
+      'Remaining 1 session sid-bran will be removed.'
+    );
     expect(warning.textContent).toBe(
       '1 parallel session was active after the current session.'
     );
-    // The restatement kept the hint a live region and put the ids in it, so
-    // the change is announced.
-    expect(hint.getAttribute('role')).toBe('status');
-    expect(hint.textContent).toContain('sid-bran');
-    // The warning is announced, and the dialog's name follows the restated
-    // question and the warning.
     expect(warning.getAttribute('role')).toBe('alert');
+    // The warning requires the arm; the count is the fetched list's.
+    expect(accept.textContent).toBe('Remove (1)');
+    // The Widget body leaves showDialog no string to name the dialog from, so
+    // the name is set here and carries title, question, hint and warning.
     const label = document
       .querySelector('.jp-Dialog')!
-      .getAttribute('aria-label');
-    expect(label).toContain('Remove 1 parallel session from "ledger-tools"?');
+      .getAttribute('aria-label')!;
+    expect(label).toContain('Clean Up Parallel Sessions');
+    expect(label).toContain(question.textContent!);
+    expect(label).toContain(hint.textContent!);
     expect(label).toContain(warning.textContent!);
+
+    // Nothing restates or relabels the dialog after it opened.
+    await flush();
+    await flush();
+    expect(document.querySelectorAll('.jp-Dialog')).toHaveLength(1);
+    expect(question.textContent).toBe(
+      'Remove 1 parallel session from "ledger-tools"?'
+    );
+    expect(hint.textContent).toBe(
+      'Remaining 1 session sid-bran will be removed.'
+    );
+    expect(warning.textContent).toBe(
+      '1 parallel session was active after the current session.'
+    );
+    expect(accept.textContent).toBe('Remove (1)');
+    expect(
+      document.querySelector('.jp-Dialog')!.getAttribute('aria-label')
+    ).toBe(label);
 
     pressEnter();
     await done;
+    expect(
+      request.mock.calls.filter(call => call[3]?.method === 'DELETE')
+    ).toHaveLength(0);
   });
 
   it('states the empty outcome and refreshes the list when the fetched list is empty', async () => {
@@ -2948,11 +2969,15 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     });
 
     const done = (panel as any)._cleanupParallel(row) as Promise<void>;
-    await openButtons();
+    await flush();
+    // The list is still out; an empty one must never open a confirmation
+    // offering to remove zero conversations.
+    expect(document.querySelector('.jp-Dialog')).toBeNull();
+
     // The row is a poll old and a second client cleaned the project: the
-    // confirmation ends through the accept path, whose zero-id guard states
-    // the empty outcome, instead of restating "Remove 0 parallel sessions"
-    // with the red Remove still offered (DEF-PANE-364, DEF-PANE-365).
+    // fetched list is empty, so no confirmation opens and the empty outcome
+    // is stated instead, with the red Remove never offered
+    // (DEF-PANE-364, DEF-PANE-365).
     release!(branches([]));
     await done;
     await flush();
@@ -3051,7 +3076,7 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     // The fetched branch is `sid-branch-0`; its short id is its first eight
     // characters, which for Claude is the whole display id.
     expect(hint).toBe('Remaining 1 session sid-bran will be removed.');
-    // A live region from creation: the restatement with the ids is announced
+    // A live region from creation, carrying the ids the list named
     // (DEF-PANE-374-HINT-ANNOUNCE).
     expect(
       document
@@ -3180,8 +3205,8 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
   });
 
   /** Answer the branch fetch with this list and the DELETE with the same
-   * conversations removed; every other route answers empty. */
-  const serve = (mtimes: number[]): void => {
+   * conversations removed; session listings answer `listed`. */
+  const serve = (mtimes: number[], listed: ISession[] = []): void => {
     request.mockImplementation(
       (_id: string, path: string, _s: unknown, init?: any) =>
         Promise.resolve(
@@ -3193,7 +3218,9 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
               }
             : path === 'branches'
               ? branches(mtimes)
-              : {}
+              : path === 'sessions'
+                ? { sessions: listed }
+                : {}
         )
     );
   };
@@ -3300,7 +3327,7 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     expect(deletes()).toHaveLength(1);
   });
 
-  it('ACC-PANE-236 - an unarmed activation never removes while the branch list is still being fetched', async () => {
+  it('ACC-PANE-236 - no unarmed activation can remove once the branch list settles with a newer conversation', async () => {
     const now = Date.now();
     let release: ((value: any) => void) | undefined;
     request.mockImplementationOnce(
@@ -3309,32 +3336,40 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     const done = (panel as any)._cleanupParallel(
       row(2, now - 2 * HOUR)
     ) as Promise<void>;
-    const buttons = await openButtons();
-
-    // The fetch is out: one activation arms and does not remove.
-    expect(buttons[1].textContent).toBe('Remove (2)');
-    click(buttons[1]);
-    expect(buttons[1].textContent).toBe('Confirm remove 2');
+    await flush();
+    // While the list is out no confirmation is shown, so no activation can
+    // reach the removal before the newer state is known.
+    expect(document.querySelector('.jp-Dialog')).toBeNull();
     expect(deletes()).toHaveLength(0);
 
-    // The list lands with a conversation newer than the kept one; the earlier
-    // activation still must not have removed anything, and the arm is dropped
-    // so it cannot confirm this list either.
+    // The list lands with a conversation newer than the kept one: the dialog
+    // opens armed, and the first activation only arms.
     release!(branches([now - HOUR]));
-    await flush();
+    const buttons = await openButtons();
     expect(
       document.querySelector('.jp-AiAssistantsPanel-cleanupWarning')
     ).not.toBeNull();
     expect(buttons[1].textContent).toBe('Remove (1)');
-    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(false);
+    click(buttons[1]);
+    expect(buttons[1].textContent).toBe('Confirm remove 1');
+    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(true);
     expect(deletes()).toHaveLength(0);
 
-    buttons[0].click(); // Cancel
-    await done;
+    // Nothing restates the dialog after opening, so the arm the first
+    // activation gave is never dropped by a late fetch either.
+    await flush();
+    expect(buttons[1].textContent).toBe('Confirm remove 1');
+    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(true);
     expect(deletes()).toHaveLength(0);
+
+    click(buttons[1]);
+    await done;
+    const sent = deletes();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0][3].body).session_ids).toEqual(['sid-branch-0']);
   });
 
-  it('arms while the branch fetch is pending, before any newer state is known', async () => {
+  it('waits for the branch fetch, then opens one-click Remove when no removed conversation is newer', async () => {
     const now = Date.now();
     let release: ((value: any) => void) | undefined;
     request.mockImplementationOnce(
@@ -3343,26 +3378,29 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     const done = (panel as any)._cleanupParallel(
       row(4, now - 2 * HOUR)
     ) as Promise<void>;
-    const buttons = await openButtons();
+    await flush();
+    expect(document.querySelector('.jp-Dialog')).toBeNull();
 
-    // The row's own count while the list is unknown, and no warning yet.
-    expect(buttons[1].textContent).toBe('Remove (4)');
+    // The list holds two conversations older than the kept one: the dialog
+    // opens on that count with no warning, and one click removes them.
+    release!(branches([now - 3 * HOUR, now - 4 * HOUR]));
+    const buttons = await openButtons();
     expect(
       document.querySelector('.jp-AiAssistantsPanel-cleanupWarning')
     ).toBeNull();
-    click(buttons[1]);
-    expect(buttons[1].textContent).toBe('Confirm remove 4');
-    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(true);
-    expect(labelOf(buttons[1]).getAttribute('aria-label')).toBe(
-      'Confirm remove 4'
+    expect(buttons[1].textContent).toBe('Remove');
+    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(false);
+    expect(document.querySelector('.jp-Dialog-body')!.textContent).toContain(
+      'Remove 2 parallel sessions from'
     );
-    expect(deletes()).toHaveLength(0);
-
-    // Let the held fetch answer, then cancel, so the dialog leaves cleanly.
-    release!(branches([now - 3 * HOUR]));
-    await flush();
-    buttons[0].click();
+    click(buttons[1]);
     await done;
+    const sent = deletes();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0][3].body).session_ids).toEqual([
+      'sid-branch-0',
+      'sid-branch-1'
+    ]);
   });
 
   it('arms after a failed branch fetch, and the second activation removes', async () => {
@@ -3392,38 +3430,50 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     expect(JSON.parse(sent[0][3].body).session_ids).toEqual(['sid-branch-0']);
   });
 
-  it('a restatement drops an arm given before the list landed and relabels with the new count', async () => {
+  it('a failed branch fetch opens armed on the polled count and nothing restates to drop the arm', async () => {
     const now = Date.now();
-    let release: ((value: any) => void) | undefined;
+    let reject: ((err: any) => void) | undefined;
     request.mockImplementationOnce(
-      () => new Promise(resolve => (release = resolve))
+      () => new Promise((_resolve, rejectFn) => (reject = rejectFn))
     );
     const done = (panel as any)._cleanupParallel(
       row(3, now - 2 * HOUR)
     ) as Promise<void>;
-    const buttons = await openButtons();
+    await flush();
+    expect(document.querySelector('.jp-Dialog')).toBeNull();
 
+    // The fetch rejects: the dialog opens on the row's count, with no list,
+    // no short ids and no warning, and the unknown newer state requires the
+    // arm.
+    reject!(new Error('offline'));
+    const buttons = await openButtons();
+    expect(document.querySelector('.jp-Dialog-body')!.textContent).toContain(
+      'Remove 3 parallel sessions from "ledger-tools"?'
+    );
+    expect(
+      document.querySelector('.jp-AiAssistantsPanel-cleanupHint')!.textContent
+    ).toBe('Remaining 3 sessions will be removed.');
+    expect(
+      document.querySelector('.jp-AiAssistantsPanel-cleanupWarning')
+    ).toBeNull();
+    expect(buttons[1].textContent).toBe('Remove (3)');
+
+    // One activation arms only; nothing restates after opening, so the arm
+    // stands and no DELETE has gone out.
     click(buttons[1]);
     expect(buttons[1].textContent).toBe('Confirm remove 3');
     expect(buttons[1].classList.contains('jp-mod-armed')).toBe(true);
-
-    // The fetched list holds two conversations, one newer: the count changes
-    // and the warning appears, so the arm must not survive to confirm them.
-    release!(branches([now - HOUR, now - 3 * HOUR]));
+    expect(labelOf(buttons[1]).getAttribute('aria-label')).toBe(
+      'Confirm remove 3'
+    );
     await flush();
-    expect(buttons[1].textContent).toBe('Remove (2)');
-    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(false);
+    expect(buttons[1].textContent).toBe('Confirm remove 3');
+    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(true);
     expect(deletes()).toHaveLength(0);
 
-    // The two steps now apply to the restated list.
-    click(buttons[1]);
-    expect(buttons[1].textContent).toBe('Confirm remove 2');
-    click(buttons[1]);
+    buttons[0].click(); // Cancel
     await done;
-    expect(JSON.parse(deletes()[0][3].body).session_ids).toEqual([
-      'sid-branch-0',
-      'sid-branch-1'
-    ]);
+    expect(deletes()).toHaveLength(0);
   });
 
   it('keeps the one-click Remove when the fetched list has no newer conversation', async () => {
@@ -3443,6 +3493,68 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     click(buttons[1]);
     await done;
     expect(deletes()).toHaveLength(1);
+  });
+
+  it('ignores a second Clean Up for the same row in flight, and the row cleans again once the first finishes', async () => {
+    const now = Date.now();
+    const target = row(1, now - 2 * HOUR);
+    render(panel, [target]);
+    let release: ((value: any) => void) | undefined;
+    request.mockImplementationOnce(
+      () => new Promise(resolve => (release = resolve))
+    );
+    serve([now - 3 * HOUR], [target]);
+
+    const first = (panel as any)._cleanupParallel(target) as Promise<void>;
+    const second = (panel as any)._cleanupParallel(target) as Promise<void>;
+    await flush();
+    // While the first fetch is out the second call is dropped: no second
+    // fetch and no confirmation. The row is busy, so its context menu does
+    // not open either.
+    const rowEl = panel.node.querySelector<HTMLElement>(
+      '.jp-AiAssistantsPanel-row'
+    )!;
+    expect(rowEl.classList.contains('jp-mod-busy')).toBe(true);
+    expect(rowEl.getAttribute('aria-busy')).toBe('true');
+    const spinner = rowEl.querySelector<HTMLElement>(
+      '.jp-AiAssistantsPanel-spinner'
+    )!;
+    expect(spinner.title).toBe('Working...');
+    expect(spinner.getAttribute('aria-label')).toBe('Working...');
+    rowEl.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    );
+    await flush();
+    expect((panel as any)._contextMenu.isAttached).toBe(false);
+    expect(document.querySelector('.jp-Dialog')).toBeNull();
+    expect(
+      request.mock.calls.filter(call => call[1] === 'branches')
+    ).toHaveLength(1);
+
+    release!(branches([now - 3 * HOUR]));
+    const buttons = await openButtons();
+    expect(document.querySelectorAll('.jp-Dialog')).toHaveLength(1);
+    expect(buttons[1].textContent).toBe('Remove');
+    click(buttons[1]);
+    await Promise.all([first, second]);
+    const sent = deletes();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0][3].body).session_ids).toEqual(['sid-branch-0']);
+    await closeProgress();
+    const settledRow = panel.node.querySelector<HTMLElement>(
+      '.jp-AiAssistantsPanel-row'
+    )!;
+    expect(settledRow.classList.contains('jp-mod-busy')).toBe(false);
+    expect(settledRow.getAttribute('aria-busy')).toBeNull();
+
+    // The first run's finally cleared the guard: the same row cleans again.
+    request.mockClear();
+    const fresh = (panel as any)._cleanupParallel(target) as Promise<void>;
+    const freshButtons = await openButtons();
+    expect(document.querySelectorAll('.jp-Dialog')).toHaveLength(1);
+    freshButtons[0].click(); // Cancel
+    await fresh;
+    expect(deletes()).toHaveLength(0);
   });
 
   it('Enter and Space on the accept button arm first and confirm second', async () => {

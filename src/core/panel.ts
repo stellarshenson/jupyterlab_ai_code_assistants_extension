@@ -889,30 +889,66 @@ export class AssistantSessionsPanel extends Widget {
   }
 
   private async _cleanupParallel(session: ISession): Promise<void> {
+    // One cleanup per row at a time until its fetch, dialog and delete finish:
+    // the row stays busy and unreachable, as while it is removed.
+    if (this._removingPaths.has(session.encoded_path)) {
+      return;
+    }
+    this._removingPaths.add(session.encoded_path);
+    this._render();
+    try {
+      await this._cleanupParallelFlow(session);
+    } finally {
+      this._removingPaths.delete(session.encoded_path);
+      this._render();
+    }
+  }
+
+  private async _cleanupParallelFlow(session: ISession): Promise<void> {
     const name = this._lookupName(session);
-    const confirmBody = new Widget();
-    confirmBody.node.className = 'jp-AiAssistantsPanel-cleanupConfirm';
-    const question = document.createElement('p');
-    // Announced politely when the fetch restates it; the warning keeps
-    // role=alert for the case that needs attention.
-    question.setAttribute('role', 'status');
-    let extra = session.extra_sessions;
-    const askCount = (count: number): void => {
+    // Settle the branch list before the confirmation exists: the dialog is
+    // built once from the list it will delete, so it never opens on the
+    // polled row count and then restates, relabels or widens when the fetch
+    // lands. While the fetch is pending nothing is shown. A failed fetch
+    // leaves the list unknown: the row's count states the question, and the
+    // removal re-reads the list when accepted.
+    let fetched: IBranchesResponse | null = null;
+    try {
+      fetched = await this._fetchBranches(session);
+    } catch {
+      fetched = null;
+    }
+    const list = fetched?.branches ?? null;
+    // The row is up to one poll old, and a second client may have cleaned the
+    // project since (DEF-GUARD-96): a confirmation offering to remove zero
+    // conversations, or a red Remove with zero targets, is a dead end. An
+    // empty list skips the confirmation and states the empty outcome below
+    // (DEF-PANE-365).
+    const empty = list !== null && list.length === 0;
+    const extra = list ? list.length : session.extra_sessions;
+    const title = this._trans.__('Clean Up Parallel Sessions');
+
+    if (!empty) {
+      const confirmBody = new Widget();
+      confirmBody.node.className = 'jp-AiAssistantsPanel-cleanupConfirm';
+      const question = document.createElement('p');
+      // Announced politely; the warning keeps role=alert for the case that
+      // needs attention.
+      question.setAttribute('role', 'status');
       question.textContent =
-        `Remove ${count} parallel session${count === 1 ? '' : 's'} from ` +
+        `Remove ${extra} parallel session${extra === 1 ? '' : 's'} from ` +
         `"${name}"?`;
-    };
-    askCount(extra);
-    confirmBody.node.appendChild(question);
-    // The second line states what happens to the rest: the count, the short
-    // ids once the branch list names them, and the disposal the setting chose.
-    const hint = document.createElement('p');
-    hint.className = 'jp-AiAssistantsPanel-cleanupHint';
-    // Announced when restated with the short ids; an aria-label change is not.
-    hint.setAttribute('role', 'status');
-    const stateHint = (ids: string[] | null): void => {
-      const shortIds = ids?.map(id =>
-        shortSessionId(id, this._descriptor.sessionIdPrefix)
+      confirmBody.node.appendChild(question);
+      // The second line states what happens to the rest: the count, the short
+      // ids when the branch list names them, and the disposal the setting
+      // chose.
+      const hint = document.createElement('p');
+      hint.className = 'jp-AiAssistantsPanel-cleanupHint';
+      // A live region from creation, carrying the short ids when known
+      // (DEF-PANE-374-HINT-ANNOUNCE).
+      hint.setAttribute('role', 'status');
+      const shortIds = list?.map(branch =>
+        shortSessionId(branch.session_id, this._descriptor.sessionIdPrefix)
       );
       hint.textContent =
         `Remaining ${extra} session${extra === 1 ? '' : 's'}` +
@@ -920,29 +956,40 @@ export class AssistantSessionsPanel extends Widget {
         (this._deleteToTrash
           ? ' will be removed.'
           : ' will be deleted permanently.');
-    };
-    stateHint(null);
-    confirmBody.node.appendChild(hint);
+      confirmBody.node.appendChild(hint);
 
-    const title = this._trans.__('Clean Up Parallel Sessions');
-    let warning: HTMLElement | null = null;
-    const confirmDialog = new Dialog<unknown>({
-      title,
-      body: confirmBody,
-      buttons: [
-        Dialog.cancelButton(),
-        Dialog.warnButton({ label: this._trans.__('Remove') })
-      ],
-      // Cancel, as above (DEF-51).
-      defaultButton: 0,
-      renderer: dialogRenderer
-    });
-    // Scopes the armed style in base.css to this one dialog.
-    confirmDialog.addClass('jp-AiAssistantsPanel-cleanupDialog');
-    // The Dialog names itself only when its body is a string, and this body is
-    // a Widget: name it here, and again when the question and hint are
-    // restated and the warning joins it.
-    const nameDialog = (): void => {
+      // A conversation newer than the kept one warns, drawn last so it reads
+      // after the hint. Unknown newer state (a failed fetch) warns of nothing.
+      const newer = (list ?? []).filter(
+        branch => branch.file_mtime > session.file_mtime
+      ).length;
+      let warning: HTMLElement | null = null;
+      if (newer > 0) {
+        warning = document.createElement('div');
+        warning.className = 'jp-AiAssistantsPanel-cleanupWarning';
+        warning.setAttribute('role', 'alert');
+        warning.textContent =
+          `${newer} parallel session${newer === 1 ? ' was' : 's were'} ` +
+          'active after the current session.';
+        confirmBody.node.appendChild(warning);
+      }
+
+      const confirmDialog = new Dialog<unknown>({
+        title,
+        body: confirmBody,
+        buttons: [
+          Dialog.cancelButton(),
+          Dialog.warnButton({ label: this._trans.__('Remove') })
+        ],
+        // Cancel, as above (DEF-51).
+        defaultButton: 0,
+        renderer: dialogRenderer
+      });
+      // Scopes the armed style in base.css to this one dialog.
+      confirmDialog.addClass('jp-AiAssistantsPanel-cleanupDialog');
+      // The Dialog names itself only when its body is a string, and this body
+      // is a Widget: name it here, from the question, hint and warning it was
+      // built with.
       confirmDialog.node.setAttribute(
         'aria-label',
         [
@@ -954,173 +1001,123 @@ export class AssistantSessionsPanel extends Widget {
           .filter(part => part)
           .join(' ')
       );
-    };
-    nameDialog();
 
-    // The house two-step destructive action (design-language.md, "Two-step
-    // destructive action"; the branch popup's Delete is the shipped form):
-    // while the newer state is unknown or newer, the accept button arms on the
-    // first activation and removes on the second, the arm lapsing after 4 s.
-    // It starts required: the branch fetch that decides whether a removal is
-    // safe is still out when the dialog opens.
-    let armRequired = true;
-    let armed = false;
-    let armTimer = 0;
-    // The arming activation's event.timeStamp, which the confirming one is
-    // measured against.
-    let armedAt = 0;
+      // The house two-step destructive action (design-language.md, "Two-step
+      // destructive action"; the branch popup's Delete is the shipped form):
+      // while the newer state is unknown or newer, the accept button arms on
+      // the first activation and removes on the second, the arm lapsing after
+      // 4 s. A known older-only list removes in one click.
+      const armRequired = list === null || newer > 0;
+      let armed = false;
+      let armTimer = 0;
+      // The arming activation's event.timeStamp, which the confirming one is
+      // measured against.
+      let armedAt = 0;
 
-    /** Find and relabel the accept button. The Dialog keeps its button nodes
-     * private and puts the label in a child whose aria-label overrides its
-     * text, so both are set. */
-    const updateAccept = (): void => {
-      const button =
-        confirmDialog.node.querySelector<HTMLButtonElement>('.jp-mod-accept');
-      const label = button?.querySelector('.jp-Dialog-buttonLabel');
-      if (!button || !label) {
+      /** Find and relabel the accept button. The Dialog keeps its button nodes
+       * private and puts the label in a child whose aria-label overrides its
+       * text, so both are set. */
+      const updateAccept = (): void => {
+        const button =
+          confirmDialog.node.querySelector<HTMLButtonElement>('.jp-mod-accept');
+        const label = button?.querySelector('.jp-Dialog-buttonLabel');
+        if (!button || !label) {
+          return;
+        }
+        const text = armed
+          ? this._trans.__('Confirm remove %1', extra)
+          : armRequired
+            ? this._trans.__('Remove (%1)', extra)
+            : this._trans.__('Remove');
+        label.textContent = text;
+        label.setAttribute('aria-label', text);
+        button.classList.toggle('jp-mod-armed', armed);
+      };
+
+      const disarm = (): void => {
+        armed = false;
+        window.clearTimeout(armTimer);
+      };
+
+      /** Consume one accept activation. True means it only armed, or was the
+       * ignored half of a double-click, and the Dialog must not resolve; false
+       * lets the Dialog's own handler resolve it. */
+      const activate = (event: MouseEvent | KeyboardEvent): boolean => {
+        if (!armRequired) {
+          return false;
+        }
+        // The second click of a double-click is not a confirmation
+        // (DEF-PANE-336): a multi-click within 600 ms of arming is ignored. A
+        // later click confirms whatever its detail, since the OS double-click
+        // interval can be longer than the user's pause (DEF-PANE-338).
+        if (armed && event.detail > 1 && event.timeStamp - armedAt < 600) {
+          return true;
+        }
+        if (!armed) {
+          armed = true;
+          armedAt = event.timeStamp;
+          window.clearTimeout(armTimer);
+          armTimer = window.setTimeout(() => {
+            disarm();
+            updateAccept();
+          }, 4000);
+          updateAccept();
+          return true;
+        }
+        disarm();
+        return false;
+      };
+
+      // Registered before launch(): the Dialog attaches its own capture
+      // listeners on this same node when launch() attaches it, so these run
+      // first and can swallow an activation that must only arm. Space arrives
+      // as a click; Enter arrives as a keydown the Dialog would otherwise
+      // resolve from, so both are intercepted here.
+      confirmDialog.node.addEventListener(
+        'click',
+        event => {
+          const button = confirmDialog.node.querySelector('.jp-mod-accept');
+          if (!button || !button.contains(event.target as Node)) {
+            return;
+          }
+          if (activate(event)) {
+            event.stopImmediatePropagation();
+            event.preventDefault();
+          }
+        },
+        true
+      );
+      confirmDialog.node.addEventListener(
+        'keydown',
+        event => {
+          if (event.key !== 'Enter') {
+            return;
+          }
+          const accept = confirmDialog.node.querySelector('.jp-mod-accept');
+          if (!accept || document.activeElement !== accept) {
+            return;
+          }
+          // A held key's auto-repeat is not a second press (DEF-PANE-347): it
+          // must neither confirm nor arm, and consuming it stops the Dialog's
+          // own Enter handler from resolving the accept.
+          if (event.repeat) {
+            event.stopImmediatePropagation();
+            event.preventDefault();
+            return;
+          }
+          if (activate(event)) {
+            event.stopImmediatePropagation();
+            event.preventDefault();
+          }
+        },
+        true
+      );
+      updateAccept();
+
+      const confirm = await confirmDialog.launch();
+      if (!confirm.button.accept) {
         return;
       }
-      const text = armed
-        ? this._trans.__('Confirm remove %1', extra)
-        : armRequired
-          ? this._trans.__('Remove (%1)', extra)
-          : this._trans.__('Remove');
-      label.textContent = text;
-      label.setAttribute('aria-label', text);
-      button.classList.toggle('jp-mod-armed', armed);
-    };
-
-    const disarm = (): void => {
-      armed = false;
-      window.clearTimeout(armTimer);
-    };
-
-    /** Consume one accept activation. True means it only armed, or was the
-     * ignored half of a double-click, and the Dialog must not resolve; false
-     * lets the Dialog's own handler resolve it. */
-    const activate = (event: MouseEvent | KeyboardEvent): boolean => {
-      if (!armRequired) {
-        return false;
-      }
-      // The second click of a double-click is not a confirmation (DEF-PANE-336):
-      // a multi-click within 600 ms of arming is ignored. A later click
-      // confirms whatever its detail, since the OS double-click interval can
-      // be longer than the user's pause (DEF-PANE-338).
-      if (armed && event.detail > 1 && event.timeStamp - armedAt < 600) {
-        return true;
-      }
-      if (!armed) {
-        armed = true;
-        armedAt = event.timeStamp;
-        window.clearTimeout(armTimer);
-        armTimer = window.setTimeout(() => {
-          disarm();
-          updateAccept();
-        }, 4000);
-        updateAccept();
-        return true;
-      }
-      disarm();
-      return false;
-    };
-
-    // Registered before launch(): the Dialog attaches its own capture
-    // listeners on this same node when launch() attaches it, so these run
-    // first and can swallow an activation that must only arm. Space arrives
-    // as a click; Enter arrives as a keydown the Dialog would otherwise
-    // resolve from, so both are intercepted here.
-    confirmDialog.node.addEventListener(
-      'click',
-      event => {
-        const button = confirmDialog.node.querySelector('.jp-mod-accept');
-        if (!button || !button.contains(event.target as Node)) {
-          return;
-        }
-        if (activate(event)) {
-          event.stopImmediatePropagation();
-          event.preventDefault();
-        }
-      },
-      true
-    );
-    confirmDialog.node.addEventListener(
-      'keydown',
-      event => {
-        if (event.key !== 'Enter') {
-          return;
-        }
-        const accept = confirmDialog.node.querySelector('.jp-mod-accept');
-        if (!accept || document.activeElement !== accept) {
-          return;
-        }
-        // A held key's auto-repeat is not a second press (DEF-PANE-347): it
-        // must neither confirm nor arm, and consuming it stops the Dialog's
-        // own Enter handler from resolving the accept.
-        if (event.repeat) {
-          event.stopImmediatePropagation();
-          event.preventDefault();
-          return;
-        }
-        if (activate(event)) {
-          event.stopImmediatePropagation();
-          event.preventDefault();
-        }
-      },
-      true
-    );
-    updateAccept();
-
-    // Alongside the question, never in front of it: the request layer allows
-    // 60 s, and the confirmation must open at once. When the list lands the
-    // question and hint state its length and ids, and a conversation newer
-    // than the kept one adds the warning, drawn last so it reads after the
-    // hint. The same list is what the removal deletes. A failed fetch leaves
-    // the question as the row reported it, with no ids and no warning, and
-    // the removal fetches again below.
-    const branchesReady = this._fetchBranches(session).then(
-      fetched => {
-        const list = fetched?.branches;
-        if (list && list.length === 0) {
-          // The row is up to one poll old, and a second client may have
-          // cleaned the project since (DEF-GUARD-96): a red Remove with zero
-          // targets is a dead end. End the confirmation through the accept
-          // path, whose zero-id guard states the empty outcome and refreshes
-          // the list (DEF-PANE-365); resolving after the user already
-          // accepted or cancelled is a no-op.
-          confirmDialog.resolve(1);
-        } else if (list) {
-          extra = list.length;
-          askCount(extra);
-          stateHint(list.map(branch => branch.session_id));
-          const newer = list.filter(
-            branch => branch.file_mtime > session.file_mtime
-          ).length;
-          if (newer > 0) {
-            warning = document.createElement('div');
-            warning.className = 'jp-AiAssistantsPanel-cleanupWarning';
-            warning.setAttribute('role', 'alert');
-            warning.textContent =
-              `${newer} parallel session${newer === 1 ? ' was' : 's were'} ` +
-              'active after the current session.';
-            confirmBody.node.appendChild(warning);
-          }
-          // The list just decided what the button acts on: an arm given while
-          // it was pending could confirm a different set, so drop it and
-          // restate the label with the fetched count. With no newer branch the
-          // button returns to the one-click Remove.
-          disarm();
-          armRequired = newer > 0;
-          updateAccept();
-          nameDialog();
-        }
-        return fetched;
-      },
-      () => null
-    );
-
-    const confirm = await confirmDialog.launch();
-    if (!confirm.button.accept) {
-      return;
     }
 
     const body = new Widget();
@@ -1142,7 +1139,7 @@ export class AssistantSessionsPanel extends Widget {
     body.node.appendChild(bar);
 
     const dialog = new Dialog<unknown>({
-      title: this._trans.__('Clean Up Parallel Sessions'),
+      title,
       body,
       buttons: [Dialog.okButton({ label: this._trans.__('Close') })],
       renderer: dialogRenderer
@@ -1160,17 +1157,17 @@ export class AssistantSessionsPanel extends Widget {
     try {
       // The extras ARE the branch list - the current conversation is not in
       // it - so cleaning up is deleting exactly those ids. Reuse the list the
-      // question was built from, waiting for it here where the progress
-      // dialog is already up; only a failed fetch re-reads.
-      const fetched =
-        (await branchesReady) ?? (await this._fetchBranches(session));
-      const ids = (fetched?.branches ?? []).map(b => b.session_id);
+      // confirmation was built from; only an unknown list re-reads here.
+      const known =
+        list !== null ? fetched : await this._fetchBranches(session);
+      const ids = (known?.branches ?? []).map(b => b.session_id);
       if (ids.length === 0) {
-        // The menu item is gated on a row up to one poll old, so by the time
-        // the refetch lands another tab may have cleaned the project already.
-        // Every store REFUSES an empty id list, so sending it turned "nothing
-        // to do" into `remove_failed` under a dialog that had just promised
-        // to remove N.
+        // A list already empty before the confirmation skipped it, and a
+        // re-read of a failed fetch can also land empty once another tab
+        // cleaned the project. Every store REFUSES an empty id list, so
+        // sending it turned "nothing to do" into `remove_failed` under a
+        // dialog that had just promised to remove N; state the empty outcome
+        // instead (DEF-PANE-365, DEF-PANE-366).
         bar.remove();
         message.textContent = this._trans.__('Nothing left to clean up.');
         dialog.node.setAttribute(
@@ -2290,16 +2287,19 @@ export class AssistantSessionsPanel extends Widget {
     }
     row.appendChild(name);
 
-    // The status dot (or the removal spinner in its place) leads the row
+    // The status dot (or the busy spinner in its place) leads the row
     // visually - CSS `order` puts it first - but follows the name in the DOM,
     // so a screen reader announces the project before its status sentence
     // rather than the same preamble ahead of every active row (DEF-PANE-183).
     const removing = this._removingPaths.has(session.encoded_path);
     if (removing) {
       row.classList.add('jp-mod-busy');
+      row.setAttribute('aria-busy', 'true');
       const spinner = document.createElement('span');
       spinner.className = 'jp-AiAssistantsPanel-spinner';
-      spinner.title = this._trans.__('Removing...');
+      const busy = this._trans.__('Working...');
+      spinner.title = busy;
+      spinner.setAttribute('aria-label', busy);
       row.appendChild(spinner);
     } else {
       row.appendChild(this._renderIndicator(session));

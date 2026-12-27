@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as path from 'path';
+
 import { expect, test } from '@jupyterlab/galata';
 
 import {
@@ -472,9 +475,60 @@ test('ACC-PANE-219 - the copy entries show the copy icon', async ({ page }) => {
   await page.theme.setTheme('JupyterLab Light');
 });
 
+interface SavedTranscript {
+  file: string;
+  content: Buffer;
+  atime: Date;
+  mtime: Date;
+}
+
+let savedBranchy: SavedTranscript[] = [];
+
+/** Save the `branchy` fixture's transcripts so DEF-55's cleanup deletions are
+ * undone: the suite shares one server and scratch store, so a repeated run
+ * (--repeat-each) or a later spec must still find them seeded. */
+function saveBranchyTranscripts(): void {
+  const projects = path.join(
+    String(process.env.JLAB_TEST_SCRATCH),
+    'home',
+    '.claude',
+    'projects'
+  );
+  for (const name of fs.readdirSync(projects)) {
+    const directory = path.join(projects, name);
+    if (!fs.existsSync(path.join(directory, 'branch-0.jsonl'))) {
+      continue;
+    }
+    for (const entry of fs.readdirSync(directory)) {
+      if (!entry.endsWith('.jsonl')) {
+        continue;
+      }
+      const file = path.join(directory, entry);
+      const stat = fs.statSync(file);
+      savedBranchy.push({
+        file,
+        content: fs.readFileSync(file),
+        atime: stat.atime,
+        mtime: stat.mtime
+      });
+    }
+    return;
+  }
+  throw new Error('no seeded branchy project holding branch-0.jsonl');
+}
+
+test.afterEach(() => {
+  for (const entry of savedBranchy) {
+    fs.writeFileSync(entry.file, entry.content);
+    fs.utimesSync(entry.file, entry.atime, entry.mtime);
+  }
+  savedBranchy = [];
+});
+
 test('DEF-55 - the cleanup dialog keeps a way out while the request is in flight', async ({
   page
 }) => {
+  saveBranchyTranscripts();
   await page.goto();
   await openPanelTab(page, 'claude');
 
@@ -509,6 +563,11 @@ test('DEF-55 - the cleanup dialog keeps a way out while the request is in flight
   // (DEF-GUARD-410-DEF55-HOLD).
   const accept = dialog.locator('.jp-Dialog-button.jp-mod-accept');
   await expect(accept).toHaveText('Remove');
+  const deleted = page.waitForResponse(
+    (response: any) =>
+      response.request().method() === 'DELETE' &&
+      response.url().includes('/providers/claude/sessions')
+  );
   await accept.click();
 
   // The defect: the footer was hidden for the duration, so a request that
@@ -518,6 +577,9 @@ test('DEF-55 - the cleanup dialog keeps a way out while the request is in flight
   await expect(close.first()).toBeEnabled();
 
   release!();
+  // Let the server finish the removal before the fixture is put back.
+  const response = await deleted;
+  await response.finished();
 
   // The dialog does NOT dismiss itself when the request lands - it swaps the
   // progress bar for the outcome and waits, which is why the button has to be

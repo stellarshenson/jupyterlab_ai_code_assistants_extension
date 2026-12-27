@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -33,8 +34,12 @@ from jupyterlab_ai_code_assistants_extension.providers import kimi as kimi_provi
 from jupyterlab_ai_code_assistants_extension.providers import claude as claude_provider
 from jupyterlab_ai_code_assistants_extension.providers.claude import ClaudeStore
 
-# Taken before the autouse fixture stubs it, for the tests of the stop itself.
+# Taken before the autouse fixture stubs them, for the tests of the stop and
+# of the roster cache themselves.
 REAL_STOP_BG_AGENT = claude_provider.stop_bg_agent
+REAL_BG_AGENTS_CACHED = claude_provider.bg_agents_cached
+REAL_BG_AGENTS_REFRESH = claude_provider._bg_agents_refresh
+REAL_BG_AGENTS_START = claude_provider._bg_agents_start_refresh
 from jupyterlab_ai_code_assistants_extension.providers.codex import CodexStore
 from jupyterlab_ai_code_assistants_extension.providers.deepseek import DeepSeekStore
 from jupyterlab_ai_code_assistants_extension.providers.gemini import (
@@ -3319,3 +3324,1493 @@ def test_claude_off_linux_a_live_terminal_s_conversation_is_not_moved(
     assert store.move(CLAUDE_ENCODED, idle, str(target)) == (
         idle, claude_provider._encode_path(str(target))
     )
+
+
+# ------------------ pid-record scan cache and cached background roster
+
+
+def _write_pid_record(root, pid, **fields):
+    """Write ``sessions/<pid>.json`` with ``fields`` after ``pid``."""
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    sessions.mkdir(parents=True, exist_ok=True)
+    path = sessions / f"{pid}.json"
+    path.write_text(json.dumps({"pid": pid, **fields}), encoding="utf-8")
+    return path
+
+
+def test_claude_listing_reads_each_pid_record_once_and_none_when_unchanged(
+    claude, monkeypatch
+):
+    """One ``_pid_maps`` scan per listing builds both pid maps, and the
+    parsed-record cache stops every unchanged record from being read again;
+    touching one record re-reads exactly that one and shows its new value."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    now_ms = int(time.time() * 1000)
+    _write_pid_record(
+        root, os.getpid(), cwd=PROJECT_PATH, name="First", updatedAt=now_ms
+    )
+    _write_pid_record(
+        root,
+        os.getppid(),
+        cwd="/home/lab/projects/other",
+        name="Other",
+        updatedAt=now_ms - 1000,
+    )
+    _write_pid_record(
+        root,
+        2**63,
+        cwd="/home/lab/projects/third",
+        name="Third",
+        updatedAt=now_ms - 2000,
+    )
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    reads: list[str] = []
+    real = claude_provider.load_json
+
+    def spy(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", spy)
+
+    scans: list = []
+    real_pid_maps = claude_provider._pid_maps
+
+    def pid_maps_spy(path):
+        scans.append(path)
+        return real_pid_maps(path)
+
+    monkeypatch.setattr(claude_provider, "_pid_maps", pid_maps_spy)
+
+    rows = store.list_sessions()
+    assert len(scans) == 1
+    assert len(rows) == 1
+    assert rows[0]["name"] == "First"
+    assert len(reads) == 3
+    assert set(reads) == {
+        f"{os.getpid()}.json",
+        f"{os.getppid()}.json",
+        f"{2**63}.json",
+    }
+
+    scans.clear()
+    reads.clear()
+    assert store.list_sessions()[0]["name"] == "First"
+    assert len(scans) == 1
+    assert reads == []
+
+    _write_pid_record(
+        root, os.getpid(), cwd=PROJECT_PATH, name="Second", updatedAt=now_ms
+    )
+    scans.clear()
+    reads.clear()
+    assert store.list_sessions()[0]["name"] == "Second"
+    assert len(scans) == 1
+    assert reads == [f"{os.getpid()}.json"]
+
+
+def test_claude_pid_record_changes_add_and_delete_reach_the_next_listing(claude):
+    """A memoised record is re-read when its mtime or its size changes, an
+    added record is picked up, a deleted one is gone and its cache entry
+    pruned (a recreated file with the old stat is parsed, not served stale)."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    now_ms = int(time.time() * 1000)
+    pid = os.getpid()
+    record = _write_pid_record(
+        root,
+        pid,
+        cwd=PROJECT_PATH,
+        name="Before",
+        bridgeSessionId="bridge-1",
+        updatedAt=now_ms,
+    )
+    row = store.list_sessions()[0]
+    assert (row["name"], row["name_source"], row["remote_control"]) == (
+        "Before",
+        "session",
+        True,
+    )
+    first = record.stat()
+
+    # Same byte size, later mtime: only the mtime can reveal the rewrite.
+    mtime2 = first.st_mtime_ns + 1_000_000
+    record.write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "cwd": PROJECT_PATH,
+                "name": "After1",
+                "bridgeSessionId": "bridge-1",
+                "updatedAt": now_ms,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert record.stat().st_size == first.st_size
+    os.utime(record, ns=(first.st_atime_ns, mtime2))
+    row = store.list_sessions()[0]
+    assert row["name"] == "After1"
+
+    # Different size, the cached mtime restored: only the size reveals it.
+    record.write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "cwd": PROJECT_PATH,
+                "name": "After2-larger",
+                "bridgeSessionId": "",
+                "updatedAt": now_ms,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert record.stat().st_size != first.st_size
+    os.utime(record, ns=(first.st_atime_ns, mtime2))
+    row = store.list_sessions()[0]
+    assert (row["name"], row["remote_control"]) == ("After2-larger", False)
+
+    # Added record wins on updatedAt and says what it carries.
+    added_pid = os.getppid()
+    added = _write_pid_record(
+        root,
+        added_pid,
+        cwd=PROJECT_PATH,
+        name="Added",
+        bridgeSessionId="bridge-2",
+        updatedAt=now_ms + 1000,
+    )
+    row = store.list_sessions()[0]
+    assert (row["name"], row["remote_control"]) == ("Added", True)
+    added_stat = added.stat()
+
+    # Deleted record is gone: the row falls back to the older record.
+    added.unlink()
+    row = store.list_sessions()[0]
+    assert (row["name"], row["remote_control"]) == ("After2-larger", False)
+
+    # The vanished entry was pruned: a recreated file with the same stat is
+    # read again instead of answered from the old entry.
+    added.write_text(
+        json.dumps(
+            {
+                "pid": added_pid,
+                "cwd": PROJECT_PATH,
+                "name": "Again",
+                "bridgeSessionId": "bridge-2",
+                "updatedAt": now_ms + 1000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert added.stat().st_size == added_stat.st_size
+    os.utime(added, ns=(added_stat.st_atime_ns, added_stat.st_mtime_ns))
+    assert store.list_sessions()[0]["name"] == "Again"
+
+
+def test_claude_pid_record_name_labels_the_row_without_a_custom_title(claude):
+    """The pid record's ``name`` is Claude's own label and names the row when
+    the transcript carries no ``/rename`` custom title; a custom title wins."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    _write_pid_record(
+        root,
+        os.getpid(),
+        cwd=PROJECT_PATH,
+        name="Named in pid",
+        updatedAt=int(time.time() * 1000),
+    )
+    row = store.list_sessions()[0]
+    assert (row["name"], row["name_source"]) == ("Named in pid", "session")
+
+    write_claude_tree(
+        root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1, "title": "Renamed"}]
+    )
+    row = store.list_sessions()[0]
+    assert (row["name"], row["name_source"]) == ("Renamed", "session")
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({}, True),
+        ({"pid": 2**63}, False),
+        ({"bridgeSessionId": ""}, False),
+        ({"bridgeSessionId": None}, False),
+        (
+            {
+                "updatedAt": int(time.time() * 1000)
+                - claude_provider.REMOTE_CONTROL_FRESH_MS
+                - 60_000
+            },
+            False,
+        ),
+    ],
+    ids=["bridged-fresh", "dead-pid", "empty-bridge", "no-bridge", "stale-record"],
+)
+def test_claude_remote_control_needs_live_pid_bridge_and_fresh_record(
+    claude, overrides, expected
+):
+    """``remote_control`` is a live pid AND a non-empty ``bridgeSessionId``
+    AND a record fresh within ``REMOTE_CONTROL_FRESH_MS`` - any one missing
+    clears it."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    record = {
+        "pid": os.getpid(),
+        "cwd": PROJECT_PATH,
+        "name": "Bridge",
+        "bridgeSessionId": "bridge-1",
+        "updatedAt": int(time.time() * 1000),
+    }
+    record.update(overrides)
+    pid = record.pop("pid")
+    _write_pid_record(root, pid, **record)
+    row = store.list_sessions()[0]
+    assert row["remote_control"] is expected
+
+
+def stub_claude_monotonic(monkeypatch, clock_now: list[float]) -> None:
+    """Point ``claude_provider.time.monotonic`` at ``clock_now[0]``."""
+
+    class StubTime:
+        monotonic = staticmethod(lambda: clock_now[0])
+        time = staticmethod(time.time)
+
+    monkeypatch.setattr(claude_provider, "time", StubTime)
+
+
+def capture_bg_refresh_attempts(
+    monkeypatch,
+) -> tuple[list[threading.Thread], list[int]]:
+    """Record every background refresh attempt and each thread it starts."""
+    started: list[threading.Thread] = []
+    attempts: list[int] = []
+
+    def start():
+        attempts.append(1)
+        thread = REAL_BG_AGENTS_START()
+        if thread is not None:
+            started.append(thread)
+        return thread
+
+    monkeypatch.setattr(claude_provider, "_bg_agents_start_refresh", start)
+    return started, attempts
+
+
+def capture_bg_refreshes(monkeypatch) -> list[threading.Thread]:
+    """Record every background roster refresh the code under test starts."""
+    started, _attempts = capture_bg_refresh_attempts(monkeypatch)
+    return started
+
+
+def join_bg_refreshes(started: list[threading.Thread]) -> None:
+    """Wait for every recorded refresh thread; raise rather than leak one."""
+    for thread in started:
+        thread.join(5)
+        if thread.is_alive():
+            raise TimeoutError("bg-agents refresh thread did not finish")
+
+
+def test_claude_listing_reuses_a_fresh_bg_agent_snapshot_and_refreshes_stale(
+    claude, monkeypatch
+):
+    """A fresh snapshot serves the row's background marker with no spawn, no
+    refresh attempt and no refresh thread; a stale snapshot is served
+    immediately, one background refresh starts, and the next listing sees the
+    refreshed roster."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    clock = [100.0]
+    calls: list = []
+    entered = threading.Event()
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        return {sid: "fresh123"}
+
+    stub_claude_monotonic(monkeypatch, clock)
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started, attempts = capture_bg_refresh_attempts(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider, "_bg_agents_cache", (clock[0], {sid: "cached12"})
+    )
+
+    try:
+        row = store.list_sessions()[0]
+        assert started == []
+        assert attempts == []
+        assert calls == []
+        assert row["bg_id"] == "cached12"
+
+        clock[0] += claude_provider.BG_AGENTS_STALE_AFTER_S
+        row = store.list_sessions()[0]
+        assert started == []
+        assert attempts == []
+        assert calls == []
+        assert row["bg_id"] == "cached12"
+
+        clock[0] += 0.001
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "cached12"
+        assert len(started) == 1
+        assert len(attempts) == 1
+        assert entered.wait(5), "background refresh did not start"
+        assert calls == [None]
+    finally:
+        join_bg_refreshes(started)
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {sid: "fresh123"}
+    assert stamp == clock[0]
+    try:
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "fresh123"
+        assert calls == [None]
+        assert len(started) == 1
+        assert len(attempts) == 1
+    finally:
+        join_bg_refreshes(started)
+
+
+def test_claude_listing_and_branches_share_a_roster_snapshot_without_spawning(
+    claude, monkeypatch
+):
+    """The context menu's branches fetch and the listing share one roster
+    snapshot: a fresh snapshot is served as is by both without spawning or
+    starting a refresh; a stale menu read serves the old markers and still
+    starts no refresh or spawn; without ``include_extras`` the branch carries
+    no ``bg_id``; an absent snapshot spawns synchronously once for the menu
+    reader and the next listing shares the stamped snapshot."""
+    store, root = claude
+    current, branch = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root,
+        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
+    )
+    touch(project_dir / f"{current}.jsonl", 0)
+    touch(project_dir / f"{branch}.jsonl", -600)
+    clock = [100.0]
+    calls: list = []
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        return {current: "freshcur", branch: "freshbrn"}
+
+    stub_claude_monotonic(monkeypatch, clock)
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started, attempts = capture_bg_refresh_attempts(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider,
+        "_bg_agents_cache",
+        (clock[0], {current: "cachedcur", branch: "cachedbrn"}),
+    )
+
+    row = store.list_sessions()[0]
+    listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+    assert started == []
+    assert attempts == []
+    assert calls == []
+    assert row["bg_id"] == "cachedcur"
+    assert listing["current"] == current
+    assert [b["bg_id"] for b in listing["branches"]] == ["cachedbrn"]
+
+    plain = store.list_branches(CLAUDE_ENCODED, include_extras=False)
+    assert attempts == []
+    assert calls == []
+    assert [b["bg_id"] for b in plain["branches"]] == [None]
+
+    clock[0] += claude_provider.BG_AGENTS_STALE_AFTER_S + 1.0
+    stale_listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+    assert [b["bg_id"] for b in stale_listing["branches"]] == ["cachedbrn"]
+    assert started == []
+    assert attempts == []
+    assert calls == []
+    assert claude_provider._bg_agents_cache == (
+        100.0,
+        {current: "cachedcur", branch: "cachedbrn"},
+    )
+
+    clock[0] += 1.0
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+    listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+    assert calls == [None]
+    assert started == []
+    assert attempts == []
+    assert [b["bg_id"] for b in listing["branches"]] == ["freshbrn"]
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {current: "freshcur", branch: "freshbrn"}
+    assert stamp == clock[0]
+    row = store.list_sessions()[0]
+    assert row["bg_id"] == "freshcur"
+    assert calls == [None]
+    assert started == []
+    assert attempts == []
+
+
+def test_claude_listing_refreshes_an_absent_bg_agent_snapshot(claude, monkeypatch):
+    """With no roster snapshot at all, the listing spawns once synchronously,
+    starts no background thread, stamps the snapshot and marks the row from the
+    new roster."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    clock = [100.0]
+    calls: list = []
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        return {sid: "fresh123"}
+
+    stub_claude_monotonic(monkeypatch, clock)
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started, attempts = capture_bg_refresh_attempts(monkeypatch)
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+
+    row = store.list_sessions()[0]
+    assert calls == [None]
+    assert started == []
+    assert attempts == []
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {sid: "fresh123"}
+    assert stamp == clock[0]
+    assert row["bg_id"] == "fresh123"
+
+
+def test_claude_listing_serves_a_stale_snapshot_while_the_refresh_runs(
+    claude, monkeypatch
+):
+    """A stale listing returns the old row marker at once while the background
+    refresh is blocked inside ``claude agents --json``; the refresh is one
+    named daemon thread and stamps the fresh roster once released."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    calls: list = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("bg_agents gate timed out")
+        return {sid: "fresh123"}
+
+    monkeypatch.setattr(claude_provider, "bg_agents", blocked_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started = capture_bg_refreshes(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider,
+        "_bg_agents_cache",
+        (
+            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
+            {sid: "stale123"},
+        ),
+    )
+
+    try:
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "stale123"
+        assert len(started) == 1
+        assert started[0].daemon is True
+        assert started[0].name == "claude-bg-agents-refresh"
+        assert entered.wait(5), "background refresh did not start"
+        assert started[0].is_alive()
+        assert calls == [None]
+        assert claude_provider._bg_agents_cache[1] == {sid: "stale123"}
+    finally:
+        release.set()
+        join_bg_refreshes(started)
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {sid: "fresh123"}
+    assert time.monotonic() - stamp <= claude_provider.BG_AGENTS_CACHE_MAX_AGE_S
+
+
+def test_claude_second_read_during_an_inflight_bg_agent_refresh_spawns_none(
+    claude, monkeypatch
+):
+    """While one background refresh is blocked, a second listing and a stale
+    menu read serve the old snapshot and start no second refresh."""
+    store, root = claude
+    current, branch = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root,
+        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
+    )
+    touch(project_dir / f"{current}.jsonl", 0)
+    touch(project_dir / f"{branch}.jsonl", -600)
+    calls: list = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("bg_agents gate timed out")
+        return {current: "freshcur", branch: "freshbrn"}
+
+    monkeypatch.setattr(claude_provider, "bg_agents", blocked_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started = capture_bg_refreshes(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider,
+        "_bg_agents_cache",
+        (
+            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
+            {current: "stale-cur", branch: "stale-brn"},
+        ),
+    )
+
+    try:
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "stale-cur"
+        assert len(started) == 1
+        assert entered.wait(5), "background refresh did not start"
+
+        second = store.list_sessions()[0]
+        assert second["bg_id"] == "stale-cur"
+        listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+        assert [b["bg_id"] for b in listing["branches"]] == ["stale-brn"]
+        assert len(started) == 1
+        assert calls == [None]
+    finally:
+        release.set()
+        join_bg_refreshes(started)
+    assert len(started) == 1
+    assert calls == [None]
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {current: "freshcur", branch: "freshbrn"}
+    assert time.monotonic() - stamp <= claude_provider.BG_AGENTS_CACHE_MAX_AGE_S
+
+
+def test_claude_stale_menu_read_serves_old_markers_without_starting_a_refresh(
+    claude, monkeypatch
+):
+    """A stale context-menu branches fetch returns the old branch markers at
+    once, starts no background refresh and spawns nothing; the sessions listing
+    is the only path that triggers a background refresh."""
+    store, root = claude
+    current, branch = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root,
+        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
+    )
+    touch(project_dir / f"{current}.jsonl", 0)
+    touch(project_dir / f"{branch}.jsonl", -600)
+    calls: list = []
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        return {current: "freshcur", branch: "freshbrn"}
+
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started, attempts = capture_bg_refresh_attempts(monkeypatch)
+    stale_snapshot = (
+        time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
+        {current: "stale-cur", branch: "stale-brn"},
+    )
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", stale_snapshot)
+
+    listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+    assert [b["bg_id"] for b in listing["branches"]] == ["stale-brn"]
+    assert calls == []
+    assert started == []
+    assert attempts == []
+    assert claude_provider._bg_agents_cache == stale_snapshot
+
+    plain = store.list_branches(CLAUDE_ENCODED, include_extras=False)
+    assert [b["bg_id"] for b in plain["branches"]] == [None]
+    assert calls == []
+    assert started == []
+    assert attempts == []
+
+
+def test_claude_stop_during_an_inflight_bg_agent_refresh_discards_its_roster(
+    claude, tmp_path, monkeypatch
+):
+    """A refresh that began before a successful stop returns its pre-stop
+    roster but must not stamp it, so the stopped agent's marker cannot
+    reappear."""
+    store, root = claude
+    session_id = new_uuid()
+    write_claude_tree(root, [{"id": session_id, "cwd": PROJECT_PATH, "turns": 1}])
+    record = worker_record(root, session_id)
+    binary = fake_claude_stop(tmp_path, record)
+    calls: list = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("bg_agents gate timed out")
+        return {session_id: "abcd1234"}
+
+    monkeypatch.setattr(claude_provider, "bg_agents", blocked_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started = capture_bg_refreshes(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider,
+        "_bg_agents_cache",
+        (
+            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
+            {session_id: "abcd1234"},
+        ),
+    )
+
+    try:
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "abcd1234"
+        assert len(started) == 1
+        assert entered.wait(5), "background refresh did not start"
+        assert REAL_STOP_BG_AGENT(binary, "abcd1234", session_id) is True
+        assert not record.exists()
+        assert claude_provider._bg_agents_cache is None
+    finally:
+        release.set()
+        join_bg_refreshes(started)
+    assert claude_provider._bg_agents_cache is None
+
+
+def test_claude_absent_bg_agent_snapshot_refreshes_synchronously_for_both_readers(
+    claude, monkeypatch
+):
+    """With no snapshot, whichever reader asks first spawns ``claude agents
+    --json`` synchronously and stamps it; the other reader shares that fresh
+    snapshot without spawning or starting a refresh, with the menu reader
+    first just as with the listing first."""
+    store, root = claude
+    current, branch = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root,
+        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
+    )
+    touch(project_dir / f"{current}.jsonl", 0)
+    touch(project_dir / f"{branch}.jsonl", -600)
+    clock = [100.0]
+    calls: list = []
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        return {current: "freshcur", branch: "freshbrn"}
+
+    stub_claude_monotonic(monkeypatch, clock)
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started, attempts = capture_bg_refresh_attempts(monkeypatch)
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+
+    row = store.list_sessions()[0]
+    assert calls == [None]
+    assert started == []
+    assert attempts == []
+    assert row["bg_id"] == "freshcur"
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {current: "freshcur", branch: "freshbrn"}
+    assert stamp == clock[0]
+    listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+    assert calls == [None]
+    assert attempts == []
+    assert [b["bg_id"] for b in listing["branches"]] == ["freshbrn"]
+
+    clock[0] += 1.0
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+    listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+    assert calls == [None, None]
+    assert started == []
+    assert attempts == []
+    assert [b["bg_id"] for b in listing["branches"]] == ["freshbrn"]
+    stamp, roster = claude_provider._bg_agents_cache
+    assert roster == {current: "freshcur", branch: "freshbrn"}
+    assert stamp == clock[0]
+    row = store.list_sessions()[0]
+    assert calls == [None, None]
+    assert started == []
+    assert attempts == []
+    assert row["bg_id"] == "freshcur"
+
+
+@pytest.mark.parametrize(
+    "refresh_latency",
+    [
+        0.0,
+        claude_provider.BG_AGENTS_TIMEOUT_S,
+        claude_provider.BG_AGENTS_TIMEOUT_S + 0.05,
+    ],
+)
+def test_claude_bg_agent_snapshot_stays_within_the_bound_under_the_panel_poll(
+    claude, monkeypatch, refresh_latency
+):
+    """With a stubbed clock, 30 s polls, menu opens at varied phases including
+    during an in-flight refresh and just before a poll, and an off-phase manual
+    listing read, every served poll, menu and off-phase age stays within
+    BG_AGENTS_CACHE_MAX_AGE_S; menu reads start no refresh and every listing
+    read past the stale threshold starts exactly one. ``refresh_latency`` runs
+    from zero up to BG_AGENTS_TIMEOUT_S plus the small subprocess overrun the
+    comment allows."""
+    store, root = claude
+    current, branch = new_uuid(), new_uuid()
+    project_dir = write_claude_tree(
+        root,
+        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
+    )
+    touch(project_dir / f"{current}.jsonl", 0)
+    touch(project_dir / f"{branch}.jsonl", -600)
+    clock = [0.0]
+    stamps: dict[str, float] = {}
+    calls: list = []
+    seq = [0]
+    entered = threading.Event()
+    release = threading.Event()
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("bg_agents gate timed out")
+        release.clear()
+        seq[0] += 1
+        marker = f"gen{seq[0]}"
+        stamps[marker] = clock[0]
+        return {current: marker, branch: marker}
+
+    stub_claude_monotonic(monkeypatch, clock)
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started, attempts = capture_bg_refresh_attempts(monkeypatch)
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+
+    poll_ages: list[float] = []
+    menu_ages: list[float] = []
+    off_phase_ages: list[float] = []
+
+    def menu_age(at: float) -> float:
+        clock[0] = at
+        before_attempts = len(attempts)
+        before_started = len(started)
+        listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
+        assert len(attempts) == before_attempts
+        assert len(started) == before_started
+        marker = next(
+            b["bg_id"] for b in listing["branches"] if b["session_id"] == branch
+        )
+        return at - stamps[marker]
+
+    def listing_age(at: float) -> tuple[float, bool]:
+        clock[0] = at
+        before_attempts = len(attempts)
+        before_started = len(started)
+        row = store.list_sessions()[0]
+        age = at - stamps[row["bg_id"]]
+        progressed = len(attempts) - before_attempts
+        if age > claude_provider.BG_AGENTS_STALE_AFTER_S:
+            assert progressed == 1
+            assert len(started) == before_started + 1
+        else:
+            assert progressed == 0
+            assert len(started) == before_started
+        return age, progressed == 1
+
+    def in_flight_and_finish(at: float, phases: tuple[float, ...]) -> None:
+        assert entered.wait(5), "background refresh did not start"
+        entered.clear()
+        for phase in phases:
+            menu_ages.append(menu_age(at + phase))
+        clock[0] = at + refresh_latency
+        release.set()
+        join_bg_refreshes(started[-1:])
+        assert claude_provider._bg_agents_cache[0] == pytest.approx(
+            at + refresh_latency
+        )
+
+    def run_sync_listing(at: float) -> dict:
+        clock[0] = at
+        holder: dict = {}
+
+        def read():
+            holder["row"] = store.list_sessions()[0]
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            assert entered.wait(5), "synchronous refresh did not start"
+            entered.clear()
+            clock[0] = at + refresh_latency
+            release.set()
+            reader.join(5)
+            if reader.is_alive():
+                raise TimeoutError("synchronous listing read did not finish")
+        finally:
+            if reader.is_alive():
+                release.set()
+                reader.join(5)
+        return holder["row"]
+
+    try:
+        # A snapshot stamped at t=0: the poll at 30 triggers a refresh whose
+        # in-flight reads serve up to 30 + refresh_latency.
+        monkeypatch.setattr(
+            claude_provider,
+            "_bg_agents_cache",
+            (0.0, {current: "gen0", branch: "gen0"}),
+        )
+        stamps["gen0"] = 0.0
+
+        age, triggered = listing_age(30.0)
+        assert triggered and age == pytest.approx(30.0)
+        poll_ages.append(age)
+        in_flight_and_finish(30.0, (refresh_latency / 2.0, refresh_latency))
+
+        age, triggered = listing_age(60.0)
+        assert triggered and age == pytest.approx(30.0 - refresh_latency)
+        poll_ages.append(age)
+        in_flight_and_finish(60.0, (refresh_latency / 2.0, refresh_latency))
+
+        menu_ages.append(menu_age(89.9))
+        age, triggered = listing_age(90.0)
+        assert triggered and age == pytest.approx(30.0 - refresh_latency)
+        poll_ages.append(age)
+        in_flight_and_finish(90.0, (refresh_latency / 2.0, refresh_latency))
+
+        # An off-phase manual listing read refreshes an absent snapshot at
+        # t=10; the poll at 30 then sees that stamp at 30 - (10 + latency).
+        monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
+        before_calls = len(calls)
+        row = run_sync_listing(10.0)
+        assert len(calls) == before_calls + 1
+        marker = row["bg_id"]
+        assert stamps[marker] == pytest.approx(10.0 + refresh_latency)
+        off_phase_ages.append(clock[0] - stamps[marker])
+
+        age, triggered = listing_age(30.0)
+        assert age == pytest.approx(20.0 - refresh_latency)
+        poll_ages.append(age)
+        if triggered:
+            in_flight_and_finish(30.0, (refresh_latency / 2.0,))
+
+        age, triggered = listing_age(40.0)
+        assert triggered
+        off_phase_ages.append(age)
+        in_flight_and_finish(40.0, (refresh_latency / 2.0,))
+
+        age, triggered = listing_age(60.0)
+        assert age == pytest.approx(20.0 - refresh_latency)
+        poll_ages.append(age)
+        if triggered:
+            in_flight_and_finish(60.0, (refresh_latency / 2.0,))
+
+        menu_ages.append(menu_age(89.9))
+        age, triggered = listing_age(90.0)
+        assert triggered
+        poll_ages.append(age)
+        in_flight_and_finish(90.0, (refresh_latency / 2.0, refresh_latency))
+
+        age, triggered = listing_age(120.0)
+        assert triggered and age == pytest.approx(30.0 - refresh_latency)
+        poll_ages.append(age)
+        in_flight_and_finish(120.0, (refresh_latency / 2.0,))
+    finally:
+        release.set()
+        join_bg_refreshes(started)
+
+    allowance = max(0.0, refresh_latency - claude_provider.BG_AGENTS_TIMEOUT_S)
+    all_ages = poll_ages + menu_ages + off_phase_ages
+    assert all_ages
+    assert max(all_ages) <= claude_provider.BG_AGENTS_CACHE_MAX_AGE_S + allowance
+    assert min(all_ages) >= 0.0
+    assert len(attempts) == len(started) == 8
+    assert calls == [None] * 9
+
+
+def test_claude_bg_agent_refresh_failure_releases_the_single_flight_flag(
+    claude, monkeypatch
+):
+    """A worker whose ``claude agents --json`` raises stamps nothing, lets no
+    exception escape and releases the single-flight flag for the next read."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    calls: list = []
+    errors: list = []
+    entered = threading.Event()
+
+    def failing_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        raise RuntimeError("claude agents failed")
+
+    monkeypatch.setattr(claude_provider, "bg_agents", failing_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    started = capture_bg_refreshes(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider,
+        "_bg_agents_cache",
+        (
+            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
+            {sid: "stale123"},
+        ),
+    )
+
+    try:
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "stale123"
+        assert len(started) == 1
+        assert entered.wait(5), "background refresh did not start"
+        join_bg_refreshes(started)
+        assert calls == [None]
+        assert errors == []
+        assert claude_provider._bg_agents_refreshing is False
+        assert claude_provider._bg_agents_cache[1] == {sid: "stale123"}
+        second = store.list_sessions()[0]
+        assert second["bg_id"] == "stale123"
+        assert len(started) == 2
+    finally:
+        join_bg_refreshes(started)
+    assert errors == []
+    assert calls == [None, None]
+
+
+def test_claude_bg_agent_thread_start_failure_releases_the_single_flight_flag(
+    claude, monkeypatch
+):
+    """When starting the refresh thread raises, the single-flight flag is
+    released and the next stale read starts the refresh."""
+    store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    calls: list = []
+    entered = threading.Event()
+
+    def fake_bg_agents(binary=None):
+        calls.append(binary)
+        entered.set()
+        return {sid: "fresh123"}
+
+    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
+    started = capture_bg_refreshes(monkeypatch)
+    monkeypatch.setattr(
+        claude_provider,
+        "_bg_agents_cache",
+        (
+            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
+            {sid: "stale123"},
+        ),
+    )
+    real_start = threading.Thread.start
+    attempts = [0]
+
+    def failing_start(thread):
+        attempts[0] += 1
+        if attempts[0] == 1:
+            raise RuntimeError("cannot start thread")
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", failing_start)
+
+    try:
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "stale123"
+        assert attempts[0] == 1
+        assert started == []
+        assert claude_provider._bg_agents_refreshing is False
+        row = store.list_sessions()[0]
+        assert row["bg_id"] == "stale123"
+        assert attempts[0] == 2
+        assert len(started) == 1
+        assert entered.wait(5), "background refresh did not start"
+        assert calls == [None]
+    finally:
+        join_bg_refreshes(started)
+    assert claude_provider._bg_agents_refreshing is False
+    assert calls == [None]
+
+
+def test_claude_live_terminal_scan_reads_pid_records_once_across_calls(
+    claude, claude_pid_identity, monkeypatch
+):
+    """Two live-terminal scans of an unchanged directory share the parsed
+    records: the first reads each pid file once, the second reads none, and
+    both return the identical map."""
+    _store, root = claude
+    sid = new_uuid()
+    _live_terminal_record(root, sid, pid=os.getpid())
+    _write_pid_record(
+        root, os.getppid(), cwd=PROJECT_PATH, name="Other", updatedAt=1
+    )
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    reads: list[str] = []
+    real = claude_provider.load_json
+
+    def spy(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", spy)
+
+    first = claude_provider._live_terminal_by_cwd(root)
+    assert len(reads) == 2
+    reads.clear()
+    second = claude_provider._live_terminal_by_cwd(root)
+    assert reads == []
+    assert second == first
+    assert list(first) == [PROJECT_PATH]
+    assert len(first[PROJECT_PATH]) == 1
+    assert first[PROJECT_PATH][0]["session_id"] == sid
+
+
+def test_claude_pid_record_cache_is_scoped_to_its_root(claude, scratch_stores):
+    """The same pid filename under two roots never serves one root's parsed
+    record for the other, even when both files share an identical stat; a
+    scratch tree cannot leak into the next."""
+    _store, root = claude
+    other = scratch_stores / "other-claude"
+    first = _write_pid_record(
+        root, os.getpid(), cwd=PROJECT_PATH, name="Root A", updatedAt=1
+    )
+    second = _write_pid_record(
+        other, os.getpid(), cwd=PROJECT_PATH, name="Root B", updatedAt=2
+    )
+    first_stat = first.stat()
+    os.utime(second, ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns))
+    assert second.stat().st_size == first_stat.st_size
+    assert second.stat().st_mtime_ns == first_stat.st_mtime_ns
+    assert (
+        claude_provider._session_state_by_cwd(root)[PROJECT_PATH]["name"]
+        == "Root A"
+    )
+    assert (
+        claude_provider._session_state_by_cwd(other)[PROJECT_PATH]["name"]
+        == "Root B"
+    )
+    assert (
+        claude_provider._session_state_by_cwd(root)[PROJECT_PATH]["name"]
+        == "Root A"
+    )
+
+
+def test_claude_live_terminal_liveness_is_recomputed_per_scan(
+    claude, claude_pid_identity, monkeypatch
+):
+    """An unchanged pid record is never re-parsed, but its pid liveness is
+    recomputed on every scan: once the process is gone the terminal drops with
+    no read of the file."""
+    _store, root = claude
+    sid = new_uuid()
+    _live_terminal_record(root, sid, pid=os.getpid())
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    reads: list[str] = []
+    real = claude_provider.load_json
+
+    def spy(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", spy)
+
+    first = claude_provider._live_terminal_by_cwd(root)
+    assert [r["session_id"] for r in first[PROJECT_PATH]] == [sid]
+    assert reads == [f"{os.getpid()}.json"]
+
+    reads.clear()
+    monkeypatch.setattr(claude_provider, "pid_alive", lambda _pid: False)
+    assert claude_provider._live_terminal_by_cwd(root) == {}
+    assert reads == []
+
+
+def test_claude_remote_control_freshness_is_recomputed_per_scan(claude, monkeypatch):
+    """An unchanged bridged record's freshness is recomputed from the clock on
+    every scan: past ``REMOTE_CONTROL_FRESH_MS`` the flag clears with no read
+    of the file."""
+    _store, root = claude
+    sid = new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+
+    class Clock:
+        def __init__(self):
+            self.now = time.time()
+
+        def time(self):
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(claude_provider, "time", clock)
+    _write_pid_record(
+        root,
+        os.getpid(),
+        cwd=PROJECT_PATH,
+        name="Bridge",
+        bridgeSessionId="bridge-1",
+        updatedAt=int(clock.now * 1000),
+    )
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    reads: list[str] = []
+    real = claude_provider.load_json
+
+    def spy(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", spy)
+
+    states = claude_provider._session_state_by_cwd(root)
+    assert states[PROJECT_PATH]["remote_control"] is True
+    assert reads == [f"{os.getpid()}.json"]
+
+    reads.clear()
+    clock.now += claude_provider.REMOTE_CONTROL_FRESH_MS / 1000 + 60
+    states = claude_provider._session_state_by_cwd(root)
+    assert states[PROJECT_PATH]["remote_control"] is False
+    assert reads == []
+
+
+def test_claude_concurrent_pid_record_scans_parse_each_file_once(
+    claude, claude_pid_identity, monkeypatch
+):
+    """Two overlapping ``_pid_maps`` scans serialise on the record lock: the
+    first parses each file once while the second waits behind it, and both
+    return the same maps with no second parse."""
+    _store, root = claude
+    sid = new_uuid()
+    now_ms = int(time.time() * 1000)
+    _write_pid_record(
+        root,
+        os.getpid(),
+        cwd=PROJECT_PATH,
+        name="Live",
+        sessionId=sid,
+        entrypoint="cli",
+        updatedAt=now_ms,
+    )
+    _write_pid_record(
+        root,
+        os.getppid(),
+        cwd="/home/lab/projects/other",
+        name="Other",
+        updatedAt=now_ms - 1000,
+    )
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    parsed: list[str] = []
+    first_parse = threading.Event()
+    release = threading.Event()
+    real = claude_provider.load_json
+
+    def gated(path):
+        if path.parent == sessions:
+            parsed.append(path.name)
+            if not first_parse.is_set():
+                first_parse.set()
+                if not release.wait(5):
+                    raise TimeoutError("pid record parse gate timed out")
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", gated)
+
+    results: list = []
+
+    def scan():
+        results.append(claude_provider._pid_maps(root))
+
+    first = threading.Thread(target=scan)
+    first.start()
+    try:
+        assert first_parse.wait(5), "first scan did not reach the parser"
+        second = threading.Thread(target=scan)
+        second.start()
+        assert claude_provider._pid_record_lock.locked()
+    finally:
+        release.set()
+    first.join(5)
+    second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert len(parsed) == 2
+    assert set(parsed) == {f"{os.getpid()}.json", f"{os.getppid()}.json"}
+    assert len(results) == 2
+    assert results[0] == results[1]
+
+
+# ------------------- conversation liveness shares the pid-record cache
+
+
+def test_claude_conversation_liveness_needs_matching_session_and_alive_pid(claude):
+    """True only for a record whose sessionId matches and whose pid is an int
+    that is alive right now; another conversation, a dead pid, malformed
+    records and a missing sessions directory all answer False."""
+    _store, root = claude
+    sid, dead_sid = new_uuid(), new_uuid()
+    # No sessions directory at all.
+    assert claude_provider._conversation_is_live(sid) is False
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / f"{os.getpid()}.json").write_text(
+        json.dumps({"pid": os.getpid(), "sessionId": sid}), encoding="utf-8"
+    )
+    (sessions / f"{2**63}.json").write_text(
+        json.dumps({"pid": 2**63, "sessionId": dead_sid}), encoding="utf-8"
+    )
+    # Malformed, non-dict and non-.json files are skipped, not fatal.
+    (sessions / "bad.json").write_text("{not json", encoding="utf-8")
+    (sessions / "list.json").write_text("[]", encoding="utf-8")
+    notes_sid = new_uuid()
+    (sessions / "notes.txt").write_text(
+        json.dumps({"pid": os.getpid(), "sessionId": notes_sid}), encoding="utf-8"
+    )
+
+    assert claude_provider._conversation_is_live(sid) is True
+    assert claude_provider._conversation_is_live(dead_sid) is False
+    assert claude_provider._conversation_is_live(new_uuid()) is False
+    assert claude_provider._conversation_is_live(notes_sid) is False
+
+
+def test_claude_conversation_liveness_counts_records_the_pid_maps_skip(
+    claude, monkeypatch
+):
+    """Liveness is wider than the pid maps: any entrypoint, cwd and session-id
+    shape counts, so an SDK or background run is still a live conversation even
+    though no map would keep it."""
+    _store, root = claude
+    monkeypatch.setattr(claude_provider, "pid_alive", lambda _pid: True)
+    sdk_sid = new_uuid()
+    no_cwd_sid = new_uuid()
+    empty_cwd_sid = new_uuid()
+    odd_id = "not/a-safe/id"
+    _write_pid_record(
+        root, 11, sessionId=sdk_sid, entrypoint="sdk-cli", cwd=PROJECT_PATH
+    )
+    _write_pid_record(root, 12, sessionId=no_cwd_sid, entrypoint="cli", cwd=None)
+    _write_pid_record(root, 13, sessionId=empty_cwd_sid, entrypoint="cli", cwd="")
+    _write_pid_record(root, 14, sessionId=odd_id, entrypoint="sdk-cli", cwd=None)
+
+    assert claude_provider._conversation_is_live(sdk_sid) is True
+    assert claude_provider._conversation_is_live(no_cwd_sid) is True
+    assert claude_provider._conversation_is_live(empty_cwd_sid) is True
+    assert claude_provider._conversation_is_live(odd_id) is True
+    # None of them is a live terminal the pid maps would report.
+    assert claude_provider._pid_maps(root)[1] == {}
+
+
+def test_claude_conversation_liveness_shares_the_listing_pid_record_cache(
+    claude, monkeypatch
+):
+    """The first scan parses every record once and every later scan - another
+    liveness check, a pid-map scan, or a listing followed by a liveness check -
+    parses none of the unchanged files."""
+    store, root = claude
+    sid, other = new_uuid(), new_uuid()
+    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
+    monkeypatch.setattr(claude_provider, "pid_alive", lambda _pid: True)
+    _write_pid_record(
+        root,
+        os.getpid(),
+        sessionId=sid,
+        cwd=PROJECT_PATH,
+        entrypoint="cli",
+        updatedAt=int(time.time() * 1000),
+    )
+    _write_pid_record(
+        root,
+        os.getppid(),
+        sessionId=other,
+        cwd=PROJECT_PATH,
+        entrypoint="cli",
+        updatedAt=1,
+    )
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    reads: list[str] = []
+    real = claude_provider.load_json
+
+    def spy(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", spy)
+    names = {f"{os.getpid()}.json", f"{os.getppid()}.json"}
+
+    assert claude_provider._conversation_is_live(sid) is True
+    assert len(reads) == 2 and set(reads) == names
+
+    reads.clear()
+    assert claude_provider._conversation_is_live(sid) is True
+    assert reads == []
+
+    reads.clear()
+    claude_provider._pid_maps(root)
+    assert reads == []
+
+    # A rewritten record whose (mtime_ns, size) is unchanged stays cached.
+    other_path = sessions / f"{os.getppid()}.json"
+    before = other_path.stat()
+    moved_sid = new_uuid()
+    other_path.write_text(
+        json.dumps(
+            {
+                "pid": os.getppid(),
+                "sessionId": moved_sid,
+                "cwd": PROJECT_PATH,
+                "entrypoint": "cli",
+                "updatedAt": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert other_path.stat().st_size == before.st_size
+    os.utime(other_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    reads.clear()
+    assert claude_provider._conversation_is_live(moved_sid) is False
+    assert claude_provider._conversation_is_live(other) is True
+    assert reads == []
+
+    # Listing first, then a liveness check, reads nothing extra.
+    claude_provider._pid_record_cache.pop(str(root), None)
+    reads.clear()
+    assert len(store.list_sessions()) == 1
+    assert len(reads) == 2 and set(reads) == names
+    reads.clear()
+    assert claude_provider._conversation_is_live(sid) is True
+    assert reads == []
+
+
+def test_claude_conversation_liveness_reflects_pid_record_edit_add_and_delete(claude):
+    """A changed, added or removed pid record reaches the next liveness check:
+    the cached fields are invalidated on stat change, a new file is parsed, a
+    vanished file stops matching and its stale entry is pruned."""
+    _store, root = claude
+    sid_a, sid_b, sid_c = new_uuid(), new_uuid(), new_uuid()
+    record = _write_pid_record(
+        root, os.getpid(), sessionId=sid_a, cwd=PROJECT_PATH, entrypoint="cli"
+    )
+    assert claude_provider._conversation_is_live(sid_a) is True
+    assert claude_provider._conversation_is_live(sid_b) is False
+
+    # Edited to a new sessionId, same byte size, later mtime.
+    before = record.stat()
+    record.write_text(
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "sessionId": sid_b,
+                "cwd": PROJECT_PATH,
+                "entrypoint": "cli",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert record.stat().st_size == before.st_size
+    mtime2 = before.st_mtime_ns + 1_000_000
+    os.utime(record, ns=(before.st_atime_ns, mtime2))
+    assert claude_provider._conversation_is_live(sid_a) is False
+    assert claude_provider._conversation_is_live(sid_b) is True
+
+    # Added record is picked up.
+    added = _write_pid_record(
+        root, os.getppid(), sessionId=sid_c, cwd=PROJECT_PATH, entrypoint="cli"
+    )
+    added_stat = added.stat()
+    assert claude_provider._conversation_is_live(sid_c) is True
+
+    # Removed record no longer matches.
+    added.unlink()
+    assert claude_provider._conversation_is_live(sid_c) is False
+
+    # Recreated with the vanished entry's own stat, the old fields must not be
+    # served: the prune dropped them, so the new file is parsed.
+    added.write_text(
+        json.dumps(
+            {
+                "pid": os.getppid(),
+                "sessionId": sid_a,
+                "cwd": PROJECT_PATH,
+                "entrypoint": "cli",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert added.stat().st_size == added_stat.st_size
+    os.utime(added, ns=(added_stat.st_atime_ns, added_stat.st_mtime_ns))
+    assert claude_provider._conversation_is_live(sid_c) is False
+    assert claude_provider._conversation_is_live(sid_a) is True
+
+
+def test_claude_conversation_liveness_recomputes_pid_liveness_without_reparsing(
+    claude, monkeypatch
+):
+    """The parsed fields are cached; the pid's liveness is not. Flipping
+    pid_alive flips the answer with no read of the unchanged record."""
+    _store, root = claude
+    sid = new_uuid()
+    _write_pid_record(root, 424242, sessionId=sid, cwd=PROJECT_PATH, entrypoint="cli")
+    alive = {"value": True}
+    monkeypatch.setattr(claude_provider, "pid_alive", lambda _pid: alive["value"])
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    reads: list[str] = []
+    real = claude_provider.load_json
+
+    def spy(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(claude_provider, "load_json", spy)
+
+    assert claude_provider._conversation_is_live(sid) is True
+    assert reads == ["424242.json"]
+
+    reads.clear()
+    alive["value"] = False
+    assert claude_provider._conversation_is_live(sid) is False
+    assert reads == []
+
+    alive["value"] = True
+    assert claude_provider._conversation_is_live(sid) is True
+    assert reads == []
+
+
+def test_claude_conversation_liveness_counts_a_hidden_dotfile_record(claude):
+    """pathlib's ``glob("*.json")`` matched dotfiles and the shared scandir
+    scan matches the same names: a record saved as ``.<pid>.json`` counts."""
+    _store, root = claude
+    sid = new_uuid()
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / f".{os.getpid()}.json").write_text(
+        json.dumps({"pid": os.getpid(), "sessionId": sid}), encoding="utf-8"
+    )
+    assert claude_provider._conversation_is_live(sid) is True

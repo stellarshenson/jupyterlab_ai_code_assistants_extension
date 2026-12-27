@@ -26,7 +26,7 @@ dependencies = [
     # Zstandard frames (its default; a raw-text root is opt-in), so listing
     # its sessions means decoding them here. 0.13 is the first release whose
     # stream reader crosses frame boundaries.
-    "zstandard>=0.25.0,<1",
+    "zstandard>=0.26.0,<1",
     # Spawns the terminal a Launcher tile launches into (ACC-LNCH-154). The
     # coupling is the command id string basic-terminal:launch, not a token, so
     # there is no npm dependency to match this one (ACC-LNCH-159).
@@ -44,7 +44,7 @@ dependencies = [
     # The move-to-trash half of every destructive action. jupyter_server pulls
     # it in transitively today, but a delete that promised the user a
     # recoverable outcome must not depend on somebody else's dependency graph.
-    "send2trash>=2.1.0,<3",
+    "send2trash>=2.2.0,<3",
 ]
 dynamic = ["version", "description", "authors", "urls", "keywords"]
 
@@ -53,13 +53,13 @@ jupyterlab-ai-code-assistants = "jupyterlab_ai_code_assistants_extension.cli:mai
 
 [project.optional-dependencies]
 dev = [
-    "jupyterlab>=4.6.0,<5",
-    "jupyter-builder>=1.2.0,<2",
+    "jupyterlab>=4.7.0,<5",
+    "jupyter-builder>=1.4.0,<2",
 ]
 test = [
-    "coverage>=7.17.0,<8",
+    "coverage>=7.18.0,<8",
     "pytest>=9.2.0,<10",
-    "pytest-asyncio>=1.4.0,<2",
+    "pytest-asyncio>=1.5.0,<2",
     "pytest-cov>=7.1.0,<8",
     "pytest-jupyter[server]>=0.11.0,<1"
 ]

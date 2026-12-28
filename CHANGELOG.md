@@ -2,6 +2,17 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.58] - 2026-12-28
+
+### Changed
+
+- Requires JupyterLab 4.7.0 or later: the extension template is v4.7.0, the `@jupyterlab/*` floors are the installed 4.7 minors, and the Python floors are `jupyterlab >= 4.7`, `jupyter-builder >= 1.4`, `zstandard >= 0.26`, `send2trash >= 2.2`, `coverage >= 7.18` and `pytest-asyncio >= 1.5`
+
+### Fixed
+
+- Clean Up Parallel Sessions confirmation opens once from the settled branch list and no longer widens or restates its count and button label after opening; a row being removed shows "Working..." and blocks a second click
+- The Claude chat list lists sessions from one cached scan of the process records and a background agent roster, dropping a warm listing from 1.38 s to about 0.2 s; the branch submenu and Manage Sessions open within the menu's 800 ms budget
+
 ## [1.3.56] - 2026-12-23
 
 ### Fixed

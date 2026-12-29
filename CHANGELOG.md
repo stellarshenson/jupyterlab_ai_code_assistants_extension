@@ -2,6 +2,13 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.59] - 2026-12-29
+
+### Fixed
+
+- The Refresh icon turns only when it is clicked; opening a panel, loading a theme and the refresh command update the list with the icon still
+- After several clicks on Refresh the icon turns until the newest click has its answer; before, the first answer stopped it
+
 ## [1.3.58] - 2026-12-28
 
 ### Changed

@@ -847,6 +847,15 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
   - log: 2026-12-23T11:45:35Z @kj mechanism overridden; reason: campaign close: run 10 widened the check
   - log: 2026-12-23T11:45:38Z @kj closed
   - log: 2026-12-23T15:22:03Z @kj mechanism overridden; reason: DEF-PANE-421 gateway rule, review gaps round 1
+- [x] `ACC-PANE-277-REFRESH-CLICK` **Refresh icon turns only on a click** - MEDIUM; the Refresh icon in the panel header turns only after a click on it, until the answer and for at least 500 ms; opening the panel, a JupyterLab theme load, a poll and the refresh command update the list with the icon still
+  - evidence: Browser probe: no animation in 383 frames over theme loads, refresh command, panel switch and push; a click turns it 501 ms on a quick answer. Panel show and click: Galata test; the refresh command itself has no committed test, only refresh() without a click
+  - test-tags: UNIT, FUNCTIONAL
+  - test: switch to another sidebar tab and back: icon still; click Refresh: icon turns and stops
+  - mechanism: 2026-12-29T11:48:07Z @kj refresh() takes a clicked flag that only the button's click listener sets; the flag alone starts and stops the turning
+  - log: 2026-12-29T11:48:07Z @kj added
+  - log: 2026-12-29T11:48:08Z @kj owner 2026-12-29: "please do not animate the refresh icon other than when clicked; this is the only allowed animation"
+  - log: 2026-12-29T13:15:04Z @kj edited test-tags added "UNIT, FUNCTIONAL"
+  - log: 2026-12-29T13:15:05Z @kj closed: met; review SHIP round 1
 
 ## Sessions `SESS`
 

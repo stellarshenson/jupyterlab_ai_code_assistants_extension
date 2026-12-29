@@ -242,32 +242,20 @@ test('ACC-PANE-269-DOT-CENTRE - the remote dot is on the row centre and the live
   // The row's identity across a redraw, for the page-side reads below.
   const dotSelector = `${PANEL} .jp-AiAssistantsPanel-row[data-encoded-path="${await row.getAttribute('data-encoded-path')}"] ${DOT}`;
 
-  // Every theme load hides and shows the app (apputils thememanager.js), and
-  // the show refreshes this panel, which redraws every row when the listing
-  // answers and none when it fails. The Refresh button spins until then, so
-  // each step waits for that spin, watched from before the step, to end
-  // (DEF-GUARD-414-THEME-REDRAW).
+  // Every theme load hides and shows the app under the splash (apputils
+  // thememanager.js), and the show refreshes this panel, which redraws every
+  // row when the listing answers. Once the splash is gone that listing has been
+  // sent, so the listing of a click on Refresh is newer: when the button stops
+  // spinning its answer is drawn, and the panel drops any older one that is
+  // still out (DEF-GUARD-414-THEME-REDRAW).
   const refresh = panel.locator('button[title="Refresh"]');
   const settle = async (step: () => Promise<unknown>) => {
-    await expect(refresh).not.toHaveClass(/jp-mod-spinning/);
-    const spin = await refresh.evaluateHandle(button => ({
-      done: new Promise<void>(resolve => {
-        new MutationObserver((records, observer) => {
-          if (
-            records.some(r => r.oldValue?.includes('jp-mod-spinning')) &&
-            !button.classList.contains('jp-mod-spinning')
-          ) {
-            observer.disconnect();
-            resolve();
-          }
-        }).observe(button, {
-          attributeFilter: ['class'],
-          attributeOldValue: true
-        });
-      })
-    }));
     await step();
-    await spin.evaluate(s => s.done);
+    await page.locator('#jupyterlab-splash').waitFor({ state: 'detached' });
+    await refresh.click();
+    await expect(refresh).not.toHaveClass(/jp-mod-spinning/, {
+      timeout: 15000
+    });
   };
 
   const uiFontSize = async () =>

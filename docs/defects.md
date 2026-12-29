@@ -2241,6 +2241,26 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - log: 2026-12-27T17:54:49Z @kj screenshot paste-20261227-185140.png shows Clean Up outcome: Removed 0 parallel sessions, one conversation kept because a live terminal runs it: 4bdb13a4; that is ACC-SESS-57/ACC-SESS-270-LIVE-WARN by design; pid 3004743 claude --resume 4bdb13a4 in a lab terminal (pts/5, parent 447) holds it
   - log: 2026-12-27T17:55:04Z @kj screenshot paste-20261227-185322.png shows the rizz-assistant row context menu without Switch and Manage Sessions, with Branch Session, Clean Up Parallel Sessions (1) and Remove from Claude Code present
   - log: 2026-12-27T21:34:42Z @kj closed: fixed: list_branches reads the cached pid maps and the shared roster snapshot without spawning; the menu opens inside its 800 ms budget; same cache as DEF-PANE-424
+- [x] `DEF-PANE-426-REFRESH-SPIN` **Refresh icon turns without a click** - MINOR; the Refresh icon turns when the panel opens, on a JupyterLab theme load and on the refresh command, not only when clicked; cause: refresh() starts the turning for every caller; fix: only the button's click handler starts it; `src/core/panel.ts`
+  - evidence: Jest DEF-PANE-426-REFRESH-SPIN cases and Galata panel-regressions.spec.ts case, red before; lint 0/0, Jest 527, pytest 644, Galata 129 of 129; build 1.3.58 plus the uncommitted change
+  - related: ACC-PANE-277-REFRESH-CLICK
+  - repro: switch to another sidebar tab and back to the Claude panel, do not click Refresh; the icon turns
+  - test-tags: UNIT, FUNCTIONAL
+  - root-cause: 2026-12-29T11:45:59Z @kj panel.ts refresh() calls _setRefreshSpinning(true) unconditionally; onAfterShow (panel show, theme load) and the per-provider refresh command call the same method as the click
+  - log: 2026-12-29T11:45:59Z @kj added
+  - log: 2026-12-29T11:45:59Z @kj owner 2026-12-29: "please do not animate the refresh icon other than when clicked; this is the only allowed animation"
+  - log: 2026-12-29T11:46:51Z @kj fix started: run wf_84c8adc8-340, script tmp/workflows/refresh-spin/fix.js, run the script again to resume
+  - log: 2026-12-29T12:42:14Z @kj attempted: clicked flag in refresh(), accepted by the second independent check; Jest 526, pytest 644, Galata 129 of 129; first check refused the dot-theme.spec.ts wait, which was rewritten
+  - log: 2026-12-29T13:15:04Z @kj closed: fixed: only the button's click listener starts the turning; review SHIP round 1
+- [x] `DEF-PANE-427-REFRESH-TWICE` **Second Refresh click stops turning early** - MINOR; two clicks on Refresh while the server is slow: the icon stops when the first request ends, with the second still running; cause: the end of any clicked refresh stops the icon; fix: only the end of the newest click stops it; `src/core/panel.ts`
+  - evidence: Jest DEF-PANE-427-REFRESH-TWICE red before, green after; 1500 random sequences of clicks, shows, pushes and failures with 0 wrong; Jest 527, pytest 644, Galata 129 of 129
+  - related: ACC-PANE-277-REFRESH-CLICK
+  - repro: hold the sessions answers, click Refresh twice, release the first answer; the icon stops
+  - test-tags: UNIT
+  - root-cause: 2026-12-29T12:42:12Z @kj panel.ts refresh(): each clicked call removes jp-mod-spinning in its own finally, and nothing checks whether a later clicked call is still out; present before DEF-PANE-426-REFRESH-SPIN
+  - log: 2026-12-29T12:42:12Z @kj added
+  - log: 2026-12-29T12:42:32Z @kj fix started: run wf_a3e65855-575, script tmp/workflows/refresh-spin/twice.js, run the script again to resume
+  - log: 2026-12-29T13:15:04Z @kj closed: fixed: a counter of clicks, only the newest click stops the icon; review SHIP round 1
 
 ## Colour store `COLO`
 

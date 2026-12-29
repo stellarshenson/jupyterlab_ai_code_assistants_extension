@@ -280,20 +280,21 @@ export class AssistantSessionsPanel extends Widget {
     super.dispose();
   }
 
-  refresh(): void {
+  /** Read the list again. Only a click on the Refresh button turns its icon
+   * (DEF-PANE-426-REFRESH-SPIN). */
+  refresh(clicked = false): void {
     // The veil covers the whole panel, header included, so raising it on a
     // re-show scrims rows that are already on screen and blocks the filter and
     // the refresh button for the length of the floor below. Only a COLD load
-    // has nothing to show; every other refresh spins the button alone and
-    // leaves the list live.
+    // has nothing to show; every other refresh leaves the list live.
     if (this._sessions === null) {
       this._setLoading(true);
     }
-    this._setRefreshSpinning(true);
-    // The floor is held under reduced motion too. What that preference asks us
-    // not to draw is MOTION; the CSS already swaps the spin for a static dim,
-    // and holding that dim is the only feedback an explicit Refresh gives -
-    // without it the click produces a few-millisecond flicker on a 16px icon.
+    const click = clicked ? ++this._refreshClicks : 0;
+    if (clicked) {
+      this._setRefreshSpinning(true);
+    }
+    // The floor makes a quick answer visible as a turn.
     const minSpin = new Promise<void>(resolve =>
       window.setTimeout(resolve, REFRESH_SPIN_FLOOR_MS)
     );
@@ -301,7 +302,10 @@ export class AssistantSessionsPanel extends Widget {
       this._fetch().catch(err => this._showError(err)),
       minSpin
     ]).finally(() => {
-      this._setRefreshSpinning(false);
+      // Only the newest click stops the icon (DEF-PANE-427-REFRESH-TWICE).
+      if (clicked && click === this._refreshClicks) {
+        this._setRefreshSpinning(false);
+      }
       this._setLoading(false);
     });
   }
@@ -447,7 +451,7 @@ export class AssistantSessionsPanel extends Widget {
     refreshBtn.className = 'jp-AiAssistantsPanel-iconButton';
     refreshBtn.title = this._trans.__('Refresh');
     refreshIcon.element({ container: refreshBtn });
-    refreshBtn.addEventListener('click', () => this.refresh());
+    refreshBtn.addEventListener('click', () => this.refresh(true));
     header.appendChild(refreshBtn);
     this._refreshBtn = refreshBtn;
 
@@ -3375,6 +3379,8 @@ export class AssistantSessionsPanel extends Widget {
   private _loadingEl: HTMLElement | null = null;
   private _errorEl: HTMLElement | null = null;
   private _refreshBtn: HTMLButtonElement | null = null;
+  /** Clicks on the Refresh button - see `refresh`. */
+  private _refreshClicks = 0;
   private _filterBtn: HTMLButtonElement | null = null;
   private _searchEl: HTMLInputElement | null = null;
   private _searchWrapEl: HTMLDivElement | null = null;

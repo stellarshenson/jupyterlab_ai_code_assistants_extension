@@ -894,6 +894,47 @@ test('ACC-PANE-271 to ACC-PANE-274 - the banner names a lost connection and a re
   }
 });
 
+test('DEF-PANE-426-REFRESH-SPIN - the Refresh icon turns on a click and not when the panel is shown', async ({
+  page
+}) => {
+  await page.goto();
+  await openPanelTab(page, 'claude');
+  const panel = page.locator(PANEL);
+  await expect(panel.locator('.jp-AiAssistantsPanel-loading')).toBeHidden();
+  const refresh = panel.getByTitle('Refresh', { exact: true });
+  const icon = refresh.locator('svg');
+
+  // Every class the button takes from here on, its present one included.
+  const classes = await refresh.evaluateHandle(button => {
+    const seen = [button.className];
+    new MutationObserver(() => seen.push(button.className)).observe(button, {
+      attributeFilter: ['class']
+    });
+    return seen;
+  });
+  // A neighbour in the same sidebar, which shows one panel at a time.
+  await openPanelTab(page, 'codex');
+  await expect(panel).toBeHidden();
+  const answer = page.waitForResponse(/\/providers\/claude\/sessions\?/);
+  await openPanelTab(page, 'claude');
+  await (await answer).finished();
+  expect((await classes.jsonValue()).join(' ')).not.toContain(
+    'jp-mod-spinning'
+  );
+
+  // The click's own request is held, so the icon is read while it is out.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => (release = resolve));
+  await page.route(/\/providers\/claude\/sessions\?/, async (route: any) => {
+    await held;
+    await route.continue();
+  });
+  await refresh.click();
+  await expect(icon).toHaveCSS('animation-name', 'jp-ai-assistants-spin');
+  release();
+  await expect(icon).toHaveCSS('animation-name', 'none');
+});
+
 test("ACC-PANE-276-LAB-CONN - Open Terminal names a lost connection when JupyterLab's own request gets no answer", async ({
   page
 }) => {

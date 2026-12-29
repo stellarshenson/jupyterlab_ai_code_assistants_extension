@@ -5009,3 +5009,107 @@ describe('DEF-PANE-409-CLEANUP-READ - a failed list read after Clean Up keeps th
     ).toBe(false);
   });
 });
+
+// ------------------------------------------- DEF-PANE-426-REFRESH-SPIN
+
+describe('DEF-PANE-426-REFRESH-SPIN - the Refresh icon turns only after a click on it', () => {
+  const button = (): HTMLButtonElement =>
+    panel.node.querySelector<HTMLButtonElement>('button[title="Refresh"]')!;
+  const spinning = (): boolean =>
+    button().classList.contains('jp-mod-spinning');
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('showing the panel asks the server and leaves the icon still', () => {
+    request.mockClear();
+    (panel as any).onAfterShow();
+    expect(request.mock.calls.map(call => call[1])).toEqual(['sessions']);
+    expect(spinning()).toBe(false);
+  });
+
+  it('the refresh command leaves the icon still', () => {
+    panel.refresh();
+    expect(spinning()).toBe(false);
+  });
+
+  it('a click turns the icon until the answer and the floor', async () => {
+    let answer!: (value: unknown) => void;
+    request.mockImplementationOnce(
+      () => new Promise(resolve => (answer = resolve))
+    );
+    button().click();
+    expect(spinning()).toBe(true);
+
+    jest.advanceTimersByTime(500);
+    await settle();
+    expect(spinning()).toBe(true);
+    answer({ sessions: [] });
+    await settle();
+    expect(spinning()).toBe(false);
+
+    button().click();
+    await settle();
+    jest.advanceTimersByTime(499);
+    await settle();
+    expect(spinning()).toBe(true);
+    jest.advanceTimersByTime(1);
+    await settle();
+    expect(spinning()).toBe(false);
+  });
+
+  it('a refresh without a click that ends during a clicked one leaves the icon turning', async () => {
+    panel.refresh();
+    jest.advanceTimersByTime(300);
+    button().click();
+    jest.advanceTimersByTime(200);
+    await settle();
+    expect(spinning()).toBe(true);
+
+    jest.advanceTimersByTime(300);
+    await settle();
+    expect(spinning()).toBe(false);
+  });
+
+  it('DEF-PANE-427-REFRESH-TWICE - after two clicks the icon turns until the second has its answer', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    const clickTwice = async (): Promise<void> => {
+      answers.length = 0;
+      for (let i = 0; i < 2; i++) {
+        request.mockImplementationOnce(
+          () => new Promise(resolve => answers.push(resolve))
+        );
+        button().click();
+      }
+      jest.advanceTimersByTime(500);
+      await settle();
+    };
+
+    await clickTwice();
+    answers[0]({ sessions: [] });
+    await settle();
+    expect(spinning()).toBe(true);
+    answers[1]({ sessions: [] });
+    await settle();
+    expect(spinning()).toBe(false);
+
+    // The second answer first: the panel drops the older one.
+    await clickTwice();
+    expect(spinning()).toBe(true);
+    answers[1]({ sessions: [] });
+    await settle();
+    expect(spinning()).toBe(false);
+    answers[0]({ sessions: [] });
+    await settle();
+    expect(spinning()).toBe(false);
+  });
+});

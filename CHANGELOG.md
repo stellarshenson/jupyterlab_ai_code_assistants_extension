@@ -2,6 +2,18 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.60] - 2026-12-30
+
+### Changed
+
+- Redundant code and duplicate tests are removed across the project, about 2,000 lines, with unchanged behaviour
+- README and CONTRIBUTING state what `make install` does today: it keeps an installed companion package in the declared version range and installs the test extra
+
+### Fixed
+
+- The right-click menu of a chat with a branch badge always holds "Switch and Manage Sessions" and "Open Branched Conversation"; before, both were missing when the conversation list took longer than 800 ms or failed. The open menu says "Loading conversations..." and fills in place, or names the reason of a failure
+- The Claude conversation list for that menu skips the records of ended processes, which cuts its median time from 0.38 s to 0.13 s with 26,000 records on disk
+
 ## [1.3.59] - 2026-12-29
 
 ### Fixed

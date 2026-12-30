@@ -45,7 +45,7 @@ python .github/scripts/check_auth.py
 
 This extension is using [Pytest](https://docs.pytest.org/) for Python code testing.
 
-The Makefile does not install the `test` extra (`pytest`, `pytest-asyncio`, `pytest-cov`, `pytest-jupyter[server]`); install it once on the interpreter with `pip install -e ".[test]"`. Then run:
+`make install` also installs the `test` extra (`coverage`, `pytest`, `pytest-asyncio`, `pytest-cov`, `pytest-jupyter[server]`). Then run:
 
 ```sh
 make test

@@ -67,7 +67,7 @@ Developers must install via the project `Makefile` (which orchestrates clean, bu
 make install
 ```
 
-The companion packages are version floors, so `make install` here pulls their published releases and replaces a locally built `jupyterlab_colourful_tab_extension` or `jupyterlab_basic_terminal_extension`. When verifying a change that spans this extension and a companion, install the companion last.
+`make install` keeps a locally built `jupyterlab_colourful_tab_extension` or `jupyterlab_basic_terminal_extension` whose version is in the range that `pyproject.toml` declares.
 
 End-users can install the published package from PyPI:
 

@@ -3,7 +3,7 @@ import * as path from 'path';
 
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import { openPanelTab, panelId, shotPath, waitForApplication } from './shared';
 
 /**
  * The Clean Up Parallel Sessions confirmation, against the real stores.
@@ -26,11 +26,6 @@ const PANEL = `#${panelId('claude')}`;
 const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const WARNING = '.jp-AiAssistantsPanel-cleanupWarning';
 const HINT = '.jp-AiAssistantsPanel-cleanupHint';
-/** Screenshots land beside the run's other artefacts, in the port-keyed
- * `test-results/<port>` the config already owns and sweeps. */
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
 interface SavedTranscript {
   file: string;
   content: Buffer;
@@ -92,21 +87,23 @@ async function openCleanup(page: any, project: string) {
     .locator('.jp-AiAssistantsPanel-row', { hasText: project })
     .first();
   await expect(row).toBeVisible({ timeout: 15000 });
+  const nextListing = () =>
+    page.waitForResponse((response: any) =>
+      response.url().includes('/branches')
+    );
+  const menuListed = nextListing();
   await row.click({ button: 'right' });
 
   const menu = page.locator(MENU);
   await expect(menu).toBeVisible();
-  // The menu fetches the branch list itself. Wait for that fetch to land, so
-  // the `/branches` response awaited below is the confirmation's own: the
-  // confirmation waits for its list before opening, and the dialog that
-  // appears is built once from that response (warning, hint and button label).
-  await expect(
-    menu.locator('.lm-Menu-item', { hasText: 'Switch and Manage Sessions' })
-  ).toBeVisible();
+  // The menu fetches the branch list itself, and may open before it lands.
+  // Wait for that fetch, so the `/branches` response awaited below is the
+  // confirmation's own: the confirmation waits for its list before opening,
+  // and the dialog that appears is built once from that response (warning,
+  // hint and button label).
+  await menuListed;
 
-  const listed = page.waitForResponse((response: any) =>
-    response.url().includes('/branches')
-  );
+  const listed = nextListing();
   await menu
     .locator('.lm-Menu-item', { hasText: 'Clean Up Parallel Sessions' })
     .first()

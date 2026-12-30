@@ -356,12 +356,14 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
   - log: 2026-09-17T17:25:57Z @kj edited importance
   - log: 2026-09-19T23:37:34Z @kj edited test (added) and test-tags (added) and evidence (added)
 - [x] `ACC-PANE-36` **Distinct identity** - HIGH; each panel carries its assistant's icon and title so two docked panels are told apart at a glance
-  - evidence: ui-tests/tests/panels.spec.ts 'each panel carries its own provider title' and 'one panel per enabled provider whose binary is present' cover two docked panels side by side; registry.spec.ts holds iconName and iconSvg per descriptor and launcher-icon.spec.ts covers the icon each panel draws from them
+  - evidence: session-cli.spec.ts 'each panel header reads the assistant name alone'; panels.spec.ts 'one panel per enabled provider whose binary is present'; registry.spec.ts iconName and iconSvg per descriptor; launcher-icon.spec.ts icon each panel draws
   - test-tags: UNIT, E2E
-  - test: jlpm jest src/__tests__/registry.spec.ts src/__tests__/launcher-icon.spec.ts and cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test panels.spec.ts
+  - test: jlpm jest registry.spec.ts launcher-icon.spec.ts and cd ui-tests && jlpm playwright test panels.spec.ts session-cli.spec.ts
   - log: 2026-08-07T00:00:00Z @kj closed - conformance review (v0.1.7)
   - log: 2026-09-17T17:25:57Z @kj edited importance
   - log: 2026-09-19T23:37:34Z @kj edited test (added) and test-tags (added) and evidence (added)
+  - log: 2026-12-30T05:40:47Z @kj edited test "jlpm jest src/__tests__/registry.spec.ts src/__tests__/launcher-icon.spec.ts and cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test panels.spec.ts" -> "jlpm jest registry.spec.ts launcher-icon.spec.ts and cd ui-tests && jlpm playwright test panels.spec.ts session-cli.spec.ts"; evidence "ui-tests/tests/panels.spec.ts 'each panel carries its own provider title' and 'one panel per enabled provider whose binary is present' cover two docked panels side by side; registry.spec.ts holds iconName and iconSvg per descriptor and launcher-icon.spec.ts covers the icon each panel draws from them" -> "session-cli.spec.ts 'ACC-PANE-232 - each panel header reads the assistant name alone'; panels.spec.ts 'one panel per enabled provider whose binary is present'; registry.spec.ts iconName and iconSvg per descriptor; launcher-icon.spec.ts icon each panel draws"
+  - log: 2026-12-30T05:40:58Z @kj edited evidence "session-cli.spec.ts 'ACC-PANE-232 - each panel header reads the assistant name alone'; panels.spec.ts 'one panel per enabled provider whose binary is present'; registry.spec.ts iconName and iconSvg per descriptor; launcher-icon.spec.ts icon each panel draws" -> "session-cli.spec.ts 'each panel header reads the assistant name alone'; panels.spec.ts 'one panel per enabled provider whose binary is present'; registry.spec.ts iconName and iconSvg per descriptor; launcher-icon.spec.ts icon each panel draws"
 - [x] `ACC-PANE-37` **Activity column** - HIGH; each row shows last activity as `now`, `5m ago`, `2h ago`, `3d ago` in an aligned column
   - evidence: panel.spec.ts ACC-PANE-37 renders four rows at 10s, 5m, 2h and 3d and asserts now, 5m ago, 2h ago and 3d ago, one time element per row. Mutation: answering 'now' for every age reddens it
   - test-tags: UNIT
@@ -862,13 +864,14 @@ Each enabled provider renders its own side panel. Layout and interaction are sha
 Resume, branch, switch, delete and clean up, served by one core against per-provider session stores.
 
 - [x] `ACC-SESS-53` **One-click resume** - CRITICAL; clicking a row opens that conversation in a terminal
-  - evidence: terminals.spec.ts 'launches once when nothing runs the project, and gates + and forks the same way'; ui-tests/tests/resume.spec.ts and claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' cover the click in a running JupyterLab; test_routes.py launch and launch-argv cases cover the server half
+  - evidence: click-spinner.spec.ts 'a row click keeps one spinner dialog from the click to the launch'; claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder'; test_routes.py launch and launch-argv cases
   - test-tags: UNIT, E2E
-  - test: jlpm jest src/__tests__/terminals.spec.ts and cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test resume.spec.ts
+  - test: cd ui-tests && jlpm playwright test click-spinner.spec.ts claude-regression.spec.ts
   - log: 2026-08-07T00:00:00Z @kj closed - conformance review (v0.1.7)
   - log: 2026-09-17T17:25:58Z @kj edited importance
   - log: 2026-09-19T23:33:09Z @kj edited test (added) and test-tags (added) and evidence (added)
   - log: 2026-10-16T11:56:08Z @kj correction: evidence cites terminals.spec.ts 'launches once when nothing runs the project, and gates + and forks the same way', a project-scope case removed with terminalScope (DEF-GUARD-316); the live cover is ui-tests/tests/resume.spec.ts, claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' and the test_routes.py launch and launch-argv cases
+  - log: 2026-12-30T05:40:45Z @kj edited test "jlpm jest src/__tests__/terminals.spec.ts and cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test resume.spec.ts" -> "cd ui-tests && jlpm playwright test click-spinner.spec.ts claude-regression.spec.ts"; evidence "terminals.spec.ts 'launches once when nothing runs the project, and gates + and forks the same way'; ui-tests/tests/resume.spec.ts and claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' cover the click in a running JupyterLab; test_routes.py launch and launch-argv cases cover the server half" -> "click-spinner.spec.ts 'a row click keeps one spinner dialog from the click to the launch'; claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder'; test_routes.py launch and launch-argv cases"
 - [x] `ACC-SESS-54` **Terminal reuse** - CRITICAL; a terminal already running that exact conversation is focused, never duplicated
   - evidence: terminals.spec.ts seven cases: focuses the running terminal the server confirms, reuses the microcache entry after the row moved, relaunches once the confirmed terminal has stopped, never reuses a terminal whose conversation the server cannot read, and answers the Launcher path from the project rather than the row id
   - test-tags: UNIT
@@ -1096,6 +1099,12 @@ Resume, branch, switch, delete and clean up, served by one core against per-prov
   - log: 2026-12-09T17:03:52Z @kj added
   - log: 2026-12-09T19:29:36Z @kj closed: closed after the fix and its browser proof
   - log: 2026-12-09T20:08:41Z @kj edited test "jlpm jest src/__tests__/panel.spec.ts -t LIVE-WARN; Galata ui-tests/tests/cleanup-confirmation.spec.ts" -> "jlpm jest src/__tests__/panel.spec.ts -t LIVE-WARN"; test-tags "UNIT, FUNCTIONAL" -> "UNIT"; evidence "panel.spec.ts 144 passed incl. 4 LIVE-WARN (short ids, role=alert, warning class, plain status otherwise); make test Jest 473 + pytest 608; Galata LIVE-WARN browser test with route-shaped live_ids answer reddens on a severed branch, full suite 124 passed; lint 0; review SHIP" -> "panel.spec.ts 144 passed incl. 4 LIVE-WARN (short ids, role=alert, warning class, plain status otherwise), each severance mutation-red; make test Jest 473 + pytest 608; Galata cleanup-confirmation green with the real-removal role=status assertions; lint 0; review SHIP"
+- [x] `ACC-SESS-278-SWITCHER-ALWAYS` **Session switcher on every branched row** - HIGH; the row menu of a chat with a branch badge always offers Switch and Manage Sessions and Open Branched Conversation; a listing later than the menu fills them in place; a failed one says so inside them
+  - evidence: panel.spec.ts DEF-PANE-425-BRANCH-SLOW-1, 12 cases: loading entry, late answer, failed answer; manage-sessions-mode.spec.ts in Galata green; adversarial review SHIP, run wf_9b9c5ff5-f9c
+  - test: right-click a branched row with the branches answer delayed 3 s: both submenus are there at once and list the conversations when the answer arrives
+  - test-tags: UNIT, FUNCTIONAL
+  - log: 2026-12-29T22:12:25Z @kj added
+  - log: 2026-12-30T03:48:28Z @kj closed
 
 ## Colour `COLO`
 
@@ -1749,12 +1758,14 @@ Three tiers - pytest for the server core and each provider module, Jest for fron
   - log: 2026-09-17T17:26:03Z @kj edited importance
   - log: 2026-09-19T23:41:43Z @kj edited test (added) and test-tags (added) and evidence (added)
 - [x] `ACC-TEST-125` **Galata: panel per enabled provider** - HIGH; with all providers enabled and their CLIs stubbed present, the shell shows exactly one panel per provider, each with its own title
-  - evidence: ui-tests/tests/panels.spec.ts 'one panel per enabled provider whose binary is present', 'each panel carries its own provider title' and 'the server roster matches the stubbed binaries'
+  - evidence: panels.spec.ts 'one panel per enabled provider whose binary is present' and 'the server roster matches the stubbed binaries'; session-cli.spec.ts 'each panel header reads the assistant name alone'
   - test-tags: E2E
-  - test: cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test panels.spec.ts
+  - test: cd ui-tests && jlpm playwright test panels.spec.ts session-cli.spec.ts
   - log: 2026-08-07T00:00:00Z @kj closed - conformance review (v0.1.7)
   - log: 2026-09-17T17:26:03Z @kj edited importance
   - log: 2026-09-19T23:41:43Z @kj edited test (added) and test-tags (added) and evidence (added)
+  - log: 2026-12-30T05:40:48Z @kj edited test "cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test panels.spec.ts" -> "cd ui-tests && jlpm playwright test panels.spec.ts session-cli.spec.ts"; evidence "ui-tests/tests/panels.spec.ts 'one panel per enabled provider whose binary is present', 'each panel carries its own provider title' and 'the server roster matches the stubbed binaries'" -> "panels.spec.ts 'one panel per enabled provider whose binary is present' and 'the server roster matches the stubbed binaries'; session-cli.spec.ts 'ACC-PANE-232 - each panel header reads the assistant name alone'"
+  - log: 2026-12-30T05:40:59Z @kj edited evidence "panels.spec.ts 'one panel per enabled provider whose binary is present' and 'the server roster matches the stubbed binaries'; session-cli.spec.ts 'ACC-PANE-232 - each panel header reads the assistant name alone'" -> "panels.spec.ts 'one panel per enabled provider whose binary is present' and 'the server roster matches the stubbed binaries'; session-cli.spec.ts 'each panel header reads the assistant name alone'"
 - [x] `ACC-TEST-126` **Galata: live disable** - HIGH; toggling a provider off removes its panel within the test's timeout, leaving the others docked
   - evidence: ui-tests/tests/panels.spec.ts 'disabling a provider removes its panel and leaves the others'
   - test-tags: E2E
@@ -1777,12 +1788,13 @@ Three tiers - pytest for the server core and each provider module, Jest for fron
   - log: 2026-09-17T17:26:03Z @kj edited importance
   - log: 2026-09-19T23:41:43Z @kj edited test (added) and test-tags (added) and evidence (added)
 - [x] `ACC-TEST-129` **Galata: resume opens a terminal** - HIGH; clicking a seeded session row opens a terminal, proving the launch route end to end
-  - evidence: ui-tests/tests/resume.spec.ts opens a seeded row and ui-tests/tests/claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' and 'Open Branched Conversation lists branches and opening one launches a terminal' drive the launch route end to end
+  - evidence: click-spinner.spec.ts 'a row click keeps one spinner dialog from the click to the launch'; claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' and 'Open Branched Conversation lists branches and opening one launches a terminal'
   - test-tags: E2E
-  - test: cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test resume.spec.ts claude-regression.spec.ts
+  - test: cd ui-tests && jlpm playwright test click-spinner.spec.ts claude-regression.spec.ts
   - log: 2026-08-07T00:00:00Z @kj closed - conformance review (v0.1.7)
   - log: 2026-09-17T17:26:03Z @kj edited importance
   - log: 2026-09-19T23:41:43Z @kj edited test (added) and test-tags (added) and evidence (added)
+  - log: 2026-12-30T05:40:46Z @kj edited test "cd ui-tests && JLAB_TEST_PORT=8931 jlpm playwright test resume.spec.ts claude-regression.spec.ts" -> "cd ui-tests && jlpm playwright test click-spinner.spec.ts claude-regression.spec.ts"; evidence "ui-tests/tests/resume.spec.ts opens a seeded row and ui-tests/tests/claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' and 'Open Branched Conversation lists branches and opening one launches a terminal' drive the launch route end to end" -> "click-spinner.spec.ts 'a row click keeps one spinner dialog from the click to the launch'; claude-regression.spec.ts 'new-session menu item opens a terminal in the current folder' and 'Open Branched Conversation lists branches and opening one launches a terminal'"
 - [x] `ACC-TEST-130` **Galata: Claude regression vs original** - HIGH; the original `jupyterlab_claude_code_extension` Galata suite, ported to the new panel's selectors, passes against the Claude provider as feature-parity evidence
   - evidence: ui-tests/tests/claude-regression.spec.ts, the ported suite, seven tests: the activation message, the plus menu, the new-session item, the branched-conversation menu and listing, the popup's per-row Open button, and two branches as two independent terminals
   - test-tags: E2E
@@ -2037,7 +2049,7 @@ Launcher tiles that open an assistant in the file browser's current folder
   - log: 2026-08-27T19:43:11Z @kj closed: verified in v1.1.8
   - log: 2026-09-17T17:26:05Z @kj edited importance
 - [x] `ACC-LNCH-156` **Section after Other** - MEDIUM; every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.7.0
-  - evidence: launcher.spec.ts categoryRank case (rank 200, above Other's 100, finite) and ui-tests launcher-tiles.spec.ts ACC-LNCH-156 case asserting Other before AI Assistants in the section titles; Galata 41/41, Jest 159/159 at v1.1.11
+  - evidence: index.spec.ts 'gives every tile the one categoryRank that seats the section' and ui-tests launcher-tiles.spec.ts 'ACC-LNCH-156 - the section sits after Other'
   - test: open the Launcher, assert the AI Assistants header sits below the Other header
   - test-tags: E2E
   - log: 2026-08-27T16:49:34Z @kj added
@@ -2048,6 +2060,7 @@ Launcher tiles that open an assistant in the file browser's current folder
   - log: 2026-08-27T21:26:04Z @kj closed: verified in v1.1.11
   - log: 2026-09-17T17:26:05Z @kj edited importance
   - log: 2026-12-27T23:25:56Z @kj edited text "every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.6.0" -> "every tile carries the same categoryRank, above Other's 100, so the section renders after Other and before any unranked third-party category; @jupyterlab/launcher is pinned ^4.7.0"
+  - log: 2026-12-30T05:40:45Z @kj edited evidence "launcher.spec.ts categoryRank case (rank 200, above Other's 100, finite) and ui-tests launcher-tiles.spec.ts ACC-LNCH-156 case asserting Other before AI Assistants in the section titles; Galata 41/41, Jest 159/159 at v1.1.11" -> "index.spec.ts 'gives every tile the one categoryRank that seats the section' and ui-tests launcher-tiles.spec.ts 'ACC-LNCH-156 - the section sits after Other'"
 - [x] `ACC-LNCH-157` **Launcher tab replaced by the terminal** - MEDIUM; the tile command resolves to the terminal widget, so the Launcher tab closes and the terminal takes its place, as notebook tiles do
   - evidence: launcher-tiles.spec.ts: .jp-Launcher count drops to 0 and .jp-Terminal is current after the click; screenshot launcher-click-new-terminal.png
   - test: click a tile, assert the Launcher tab is gone and the terminal tab is current
@@ -2437,4 +2450,22 @@ New provider - no extension to port from. GitHub Copilot CLI copilot (npm @githu
   - test-tags: UNIT, E2E
   - log: 2026-11-16T07:17:26Z @kj added
   - log: 2026-11-16T08:29:24Z @kj closed
+
+## Maintenance `MAINT`
+
+Upkeep of the code, tests and documents that leaves behaviour unchanged
+
+- log: 2026-12-30T00:40:21Z @kj category created
+
+- [x] `ACC-MAINT-280-SLOP-SWEEP` **GC slop hunting, project-wide** - MEDIUM; the whole project, not only the last change, was searched by the slop-hunter reviewer and the four /simplify angles; every confirmed finding is applied, or skipped with a reason, and behaviour is unchanged
+  - evidence: 60 edits planned, 59 applied (SLOP-5 in part), SLOP-7 skipped with reason; 2,031 lines net removed; separate checks per part, adversarial review SHIP; lint 0, Jest 525, pytest 640, full browser suite 127 of 127
+  - test-tags: UNIT, E2E
+  - test: every row of tmp/workflows/slop-sweep/plan.json has an outcome; lint, make test and the full Galata suite pass afterwards
+  - log: 2026-12-30T00:40:22Z @kj added
+  - log: 2026-12-30T00:40:26Z @kj first filed 2026-12-30T00:07:47Z under Testing as ACC-TEST-279, moved here; search done by hunt.js, run wf_d57ae20c-6b8: 118 findings, 60 edits planned, 8 skipped; edits follow by apply.js after the switcher fix ships
+  - log: 2026-12-30T03:48:57Z @kj 60 edits started: run wf_b6ece4cf-53b, script tmp/workflows/slop-sweep/apply.js, base in tmp/workflows/slop-sweep/base.txt
+  - log: 2026-12-30T05:19:06Z @kj edits applied, SLOP-7 skipped, SLOP-5 in part; Jest 525, pytest 640, 26 browser specs 123 of 123 green; adversarial review started: tmp/workflows/slop-sweep/review.js, run wf_0cf8f3e9-c86; full browser suite still to run
+  - log: 2026-12-30T05:40:29Z @kj adversarial review round 1: SHIP, 0 CRITICAL, 0 MAJOR, 7 MINOR; one false comment and one unused test-helper parameter corrected after it; final gates started: tmp/workflows/slop-sweep/gates.js, run wf_2bcfe6c6-920
+  - log: 2026-12-30T06:12:14Z @kj edited test-tags added "UNIT, E2E"
+  - log: 2026-12-30T06:12:15Z @kj closed
 

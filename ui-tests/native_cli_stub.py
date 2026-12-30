@@ -21,6 +21,9 @@ with (scratch / "native-cli.jsonl").open("a") as log:
 if args and args[0] == "agents":
     print(os.environ["JLAB_TEST_AGENT_ROSTER"])
     sys.exit(0)
+# `stop` succeeds only on a terminal and only for the roster's agent, as
+# Claude's own does: without a TTY the CLI never sees the subcommand
+# (DEF-PROV-272).
 if args and args[0] == "stop":
     sys.exit(0 if os.isatty(0) and os.isatty(1) and args[1] == "bg-wide" else 3)
 

@@ -3,6 +3,7 @@ import { expect, test } from '@jupyterlab/galata';
 import {
   openPanelTab,
   panelId,
+  shotPath,
   shutdownTerminals,
   terminalCount,
   waitForApplication
@@ -90,25 +91,14 @@ function panelRow(page: any) {
     .first();
 }
 
-/** Right-click the branchy row and return its context menu once it holds the
- * `parent` submenu. A menu opened before the branch listing answered within
- * the panel's 800 ms budget has no branch submenus, and the listing that
- * missed it is kept for the next open, so the menu is closed and opened
- * again, at most 3 times (DEF-GUARD-413-BRANCH-MENU). */
-async function openBranchyMenu(page: any, parent: RegExp) {
+/** Right-click the branchy row and return its context menu. */
+async function openBranchyMenu(page: any) {
   const row = panelRow(page);
   await expect(row).toBeVisible({ timeout: 15000 });
+  await row.click({ button: 'right' });
   const menu = page.locator(MENU).first();
-  const label = menu.locator('.lm-Menu-itemLabel', { hasText: parent });
-  for (let opens = 1; ; opens++) {
-    await row.click({ button: 'right' });
-    await expect(menu).toBeVisible({ timeout: 15000 });
-    if (opens === 3 || (await label.count()) > 0) {
-      return menu;
-    }
-    await menu.press('Escape');
-    await expect(menu).toBeHidden();
-  }
+  await expect(menu).toBeVisible({ timeout: 15000 });
+  return menu;
 }
 
 /**
@@ -118,7 +108,7 @@ async function openBranchyMenu(page: any, parent: RegExp) {
  * from that submenu alone - never by scanning every menu on screen.
  */
 async function openManageSessions(page: any, parent: RegExp) {
-  const menu = await openBranchyMenu(page, parent);
+  const menu = await openBranchyMenu(page);
   await menu.locator('.lm-Menu-itemLabel', { hasText: parent }).hover();
   const submenu = page.locator('.lm-Menu').last();
   const item = submenu.locator('.lm-Menu-item[data-type="command"]', {
@@ -312,4 +302,69 @@ test('Manage Sessions offers the action of the submenu that opened it', async ({
   await expect
     .poll(() => probeAnswers(page, opened, knownNames), { timeout: 45000 })
     .toBe(true);
+});
+
+test('DEF-PANE-425-BRANCH-SLOW-1 - a listing later than the menu fills the open switcher in place', async ({
+  page
+}) => {
+  test.setTimeout(120000);
+
+  await page.goto();
+  await openPanelTab(page, 'claude');
+  const seeded = await branchySession(page);
+  expect(seeded).toBeTruthy();
+  const encodedPath = String(seeded!.encoded_path);
+  const before = await branchList(page, encodedPath);
+  branchy = { encoded_path: encodedPath, current: before.current };
+
+  // The browser gets the listing 3 s late, and not before the test has seen
+  // the loading state, however slow this machine is.
+  let release: () => void = () => undefined;
+  const seen = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let answered = false;
+  await page.route(`**${BRANCHES}*`, async (route: any) => {
+    const response = await route.fetch();
+    await Promise.all([seen, new Promise(r => setTimeout(r, 3000))]);
+    answered = true;
+    await route.fulfill({ response });
+  });
+
+  const menu = await openBranchyMenu(page);
+  const count = before.branches.length;
+  const parent = (title: string) =>
+    menu.locator('.lm-Menu-itemLabel', { hasText: `${title} (${count})` });
+  await expect(parent('Open Branched Conversation')).toBeVisible();
+  await expect(parent('Switch and Manage Sessions')).toBeVisible();
+
+  await parent('Switch and Manage Sessions').hover();
+  await expect(page.locator('.lm-Menu')).toHaveCount(2);
+  const items = page
+    .locator('.lm-Menu')
+    .last()
+    .locator('.lm-Menu-item[data-type="command"]');
+  await expect(items).toHaveText(['Loading conversations...']);
+  await expect(items).toHaveClass(/lm-mod-disabled/);
+  await page.screenshot({ path: shotPath('menu-loading') });
+  const place = await menu.boundingBox();
+  expect(answered).toBe(false);
+  release();
+
+  // No pointer move from here on: the submenu fills where it stands.
+  await expect(items).toHaveCount(count + 1, { timeout: 15000 });
+  await expect(items.last()).toHaveText(`Manage Sessions... (${count})`);
+  await expect(page.locator('.lm-Menu')).toHaveCount(2);
+  expect(await menu.boundingBox()).toEqual(place);
+  await expect(menu.locator('.lm-Menu-item.lm-mod-active')).toHaveText(
+    `Switch and Manage Sessions (${count})`
+  );
+  await page.screenshot({ path: shotPath('menu-filled') });
+
+  await items.first().click();
+  await expect
+    .poll(async () => (await branchySession(page))?.session_id, {
+      timeout: 30000
+    })
+    .toBe(before.branches[0].session_id);
 });

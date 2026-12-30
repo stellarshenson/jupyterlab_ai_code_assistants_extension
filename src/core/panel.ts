@@ -5,6 +5,7 @@ import {
   InputDialog,
   Notification
 } from '@jupyterlab/apputils';
+import { PathExt, URLExt } from '@jupyterlab/coreutils';
 import { IDefaultFileBrowser } from '@jupyterlab/filebrowser';
 import { ServerConnection } from '@jupyterlab/services';
 import { ITerminalTracker } from '@jupyterlab/terminal';
@@ -25,7 +26,7 @@ import { Message } from '@lumino/messaging';
 import { Menu, Widget } from '@lumino/widgets';
 
 import { ColourStore } from './colour';
-import { dialogRenderer } from './dialogs';
+import { TwoStepPress, dialogRenderer } from './dialogs';
 import { branchMenuLabel, shortSessionId } from './labels';
 import {
   addIcon,
@@ -45,11 +46,7 @@ import {
   MAX_RECENT_LIMIT,
   MIN_RECENT_LIMIT
 } from './limits';
-import {
-  IResolvedLaunchMode,
-  resolveLaunchMode,
-  resolvedLaunchModeEntry
-} from './modes';
+import { resolveLaunchMode, resolvedLaunchModeEntry } from './modes';
 import { showManageSessionsPopup } from './popup';
 import { LOG_PREFIX } from './registry';
 import {
@@ -58,8 +55,7 @@ import {
   isNetworkError,
   isRequestTimeout,
   isResponseStatus,
-  requestProvider,
-  withQuery
+  requestProvider
 } from './request';
 import { TerminalManager, beginSpinner, endSpinner } from './terminals';
 import {
@@ -90,11 +86,10 @@ const POLL_INTERVAL_MS = 30_000;
  *
  * A right-click that shows nothing for longer than this reads as a lost click,
  * and the retry costs more than the wait: a second click supersedes the first,
- * so the menu never opens at all and the budget starts again. Listing branches
- * can spawn the assistant's own CLI, measured at ~320 ms, so this is roughly
- * 2.5x the honest work - and a fetch that loses is kept for the next open
- * rather than thrown away, so losing costs one degraded menu, not the branch
- * submenus for good. */
+ * so the menu never opens at all and the budget starts again. No listing time
+ * is assumed: on a loaded machine one took over 4 s, and a listing that loses
+ * fills the branch submenus of the open menu when it arrives
+ * (DEF-PANE-425-BRANCH-SLOW-1). */
 const MENU_STATE_BUDGET_MS = 800;
 /** Minimum visible spin on a manual refresh. `_fetch` is filesystem-fast, so
  * without a floor the spinner shows for a frame and the click reads as
@@ -243,8 +238,7 @@ export class AssistantSessionsPanel extends Widget {
       colourStore: this._colours,
       terminalTracker: options.terminalTracker ?? null,
       colourfulTabs: options.colourfulTabs ?? null,
-      serverSettings: this._serverSettings,
-      trans: this._trans
+      serverSettings: this._serverSettings
     });
 
     this.id = panelWidgetId(this._descriptor.id);
@@ -560,15 +554,10 @@ export class AssistantSessionsPanel extends Widget {
   /** Show / hide the filter input. Hiding also clears the active filter, so
    * the user never returns to an "invisible" filter narrowing the rows. */
   private _toggleFilterBar(): void {
-    if (!this._searchEl || !this._searchWrapEl) {
-      return;
-    }
     const show = this._searchWrapEl.hidden;
     this._searchWrapEl.hidden = !show;
-    if (this._filterBtn) {
-      this._filterBtn.classList.toggle('jp-mod-active', show);
-      this._filterBtn.setAttribute('aria-pressed', String(show));
-    }
+    this._filterBtn.classList.toggle('jp-mod-active', show);
+    this._filterBtn.setAttribute('aria-pressed', String(show));
     if (show) {
       this._searchEl.focus();
     } else if (this._filter) {
@@ -582,9 +571,7 @@ export class AssistantSessionsPanel extends Widget {
   /** Show the clear button only while the field has text - an "x" over an
    * empty box is noise, and there is nothing to clear. */
   private _syncSearchClear(): void {
-    if (this._searchClearEl) {
-      this._searchClearEl.hidden = !this._searchEl?.value;
-    }
+    this._searchClearEl.hidden = !this._searchEl.value;
   }
 
   /** Normalise for filter comparison: NFD-decompose, strip combining marks,
@@ -603,9 +590,6 @@ export class AssistantSessionsPanel extends Widget {
    * so behaviour is substring-only there; the relaxation only reaches a full
    * edit at 10+ characters. */
   private _fuzzyMatch(haystack: string, needle: string): boolean {
-    if (!needle) {
-      return true;
-    }
     const h = this._normalize(haystack);
     const n = this._normalize(needle);
     if (!n) {
@@ -619,9 +603,6 @@ export class AssistantSessionsPanel extends Widget {
       return false;
     }
     for (let len = n.length - tol; len <= n.length + tol; len += 1) {
-      if (len <= 0) {
-        continue;
-      }
       for (let i = 0; i + len <= h.length; i += 1) {
         if (this._levenshtein(h.slice(i, i + len), n) <= tol) {
           return true;
@@ -634,12 +615,6 @@ export class AssistantSessionsPanel extends Widget {
   private _levenshtein(a: string, b: string): number {
     const m = a.length;
     const n = b.length;
-    if (m === 0) {
-      return n;
-    }
-    if (n === 0) {
-      return m;
-    }
     const dp: number[] = new Array(n + 1);
     for (let j = 0; j <= n; j += 1) {
       dp[j] = j;
@@ -671,17 +646,12 @@ export class AssistantSessionsPanel extends Widget {
    * path calls this; the background poll fetches silently so the panel never
    * flashes a spinner on its own. */
   private _setLoading(on: boolean): void {
-    if (this._loadingEl) {
-      this._loadingEl.hidden = !on;
-    }
+    this._loadingEl.hidden = !on;
   }
 
   /** Inline, per-panel error. One provider's unreachable server must leave the
    * other panels alone, so nothing here is modal. */
   private _setInlineError(message: string | null): void {
-    if (!this._errorEl) {
-      return;
-    }
     this._errorEl.textContent = message ?? '';
     this._errorEl.hidden = !message;
   }
@@ -743,6 +713,13 @@ export class AssistantSessionsPanel extends Widget {
 
   // ------------------------------------------------------------------- data
 
+  private _send<T>(path: string, method: string, body: unknown): Promise<T> {
+    return requestProvider<T>(this._descriptor.id, path, this._serverSettings, {
+      method,
+      body: JSON.stringify(body)
+    });
+  }
+
   /** `keepSame`: an answer equal to what is drawn leaves the rows in place. */
   private async _fetch(keepSame = false): Promise<void> {
     // This request's place in the order. Requests answer in any order, and an
@@ -791,18 +768,10 @@ export class AssistantSessionsPanel extends Widget {
     session.favourite = next; // optimistic
     this._render();
     try {
-      await requestProvider<IFavouriteResponse>(
-        this._descriptor.id,
-        'favourite',
-        this._serverSettings,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            project_path: session.project_path,
-            favourite: next
-          })
-        }
-      );
+      await this._send<IFavouriteResponse>('favourite', 'POST', {
+        project_path: session.project_path,
+        favourite: next
+      });
       // A listing sent before the write may still be drawn, and a poll may
       // have replaced the row this wrote; this one is answered after the write
       // (DEF-PANE-351). When it answers what the star above drew, the rows
@@ -866,15 +835,9 @@ export class AssistantSessionsPanel extends Widget {
     this._removingPaths.add(session.encoded_path);
     this._render();
     try {
-      await requestProvider<IRemoveResponse>(
-        this._descriptor.id,
-        'sessions',
-        this._serverSettings,
-        {
-          method: 'DELETE',
-          body: JSON.stringify({ encoded_path: session.encoded_path })
-        }
-      );
+      await this._send<IRemoveResponse>('sessions', 'DELETE', {
+        encoded_path: session.encoded_path
+      });
       // Drop locally; the next poll reconciles against disk.
       this._sessions = (this._sessions ?? []).filter(
         s => s.encoded_path !== session.encoded_path
@@ -1012,11 +975,6 @@ export class AssistantSessionsPanel extends Widget {
       // the first activation and removes on the second, the arm lapsing after
       // 4 s. A known older-only list removes in one click.
       const armRequired = list === null || newer > 0;
-      let armed = false;
-      let armTimer = 0;
-      // The arming activation's event.timeStamp, which the confirming one is
-      // measured against.
-      let armedAt = 0;
 
       /** Find and relabel the accept button. The Dialog keeps its button nodes
        * private and puts the label in a child whose aria-label overrides its
@@ -1028,49 +986,22 @@ export class AssistantSessionsPanel extends Widget {
         if (!button || !label) {
           return;
         }
-        const text = armed
+        const text = twoStep.armed
           ? this._trans.__('Confirm remove %1', extra)
           : armRequired
             ? this._trans.__('Remove (%1)', extra)
             : this._trans.__('Remove');
         label.textContent = text;
         label.setAttribute('aria-label', text);
-        button.classList.toggle('jp-mod-armed', armed);
+        button.classList.toggle('jp-mod-armed', twoStep.armed);
       };
-
-      const disarm = (): void => {
-        armed = false;
-        window.clearTimeout(armTimer);
-      };
+      const twoStep = new TwoStepPress(updateAccept);
 
       /** Consume one accept activation. True means it only armed, or was the
        * ignored half of a double-click, and the Dialog must not resolve; false
        * lets the Dialog's own handler resolve it. */
-      const activate = (event: MouseEvent | KeyboardEvent): boolean => {
-        if (!armRequired) {
-          return false;
-        }
-        // The second click of a double-click is not a confirmation
-        // (DEF-PANE-336): a multi-click within 600 ms of arming is ignored. A
-        // later click confirms whatever its detail, since the OS double-click
-        // interval can be longer than the user's pause (DEF-PANE-338).
-        if (armed && event.detail > 1 && event.timeStamp - armedAt < 600) {
-          return true;
-        }
-        if (!armed) {
-          armed = true;
-          armedAt = event.timeStamp;
-          window.clearTimeout(armTimer);
-          armTimer = window.setTimeout(() => {
-            disarm();
-            updateAccept();
-          }, 4000);
-          updateAccept();
-          return true;
-        }
-        disarm();
-        return false;
-      };
+      const activate = (event: UIEvent): boolean =>
+        armRequired && !twoStep.press(event);
 
       // Registered before launch(): the Dialog attaches its own capture
       // listeners on this same node when launch() attaches it, so these run
@@ -1178,28 +1109,17 @@ export class AssistantSessionsPanel extends Widget {
           'aria-label',
           `${title}. ${message.textContent ?? ''}`
         );
-        this._branchCache = null;
         // A failed read is not the cleanup's failure; the poll reports it.
         await this._fetch().catch(() => undefined);
         return;
       }
-      const data = await requestProvider<ICleanupResponse>(
-        this._descriptor.id,
-        'sessions',
-        this._serverSettings,
-        {
-          method: 'DELETE',
-          body: JSON.stringify({
-            encoded_path: session.encoded_path,
-            session_ids: ids
-          })
-        }
-      );
+      const data = await this._send<ICleanupResponse>('sessions', 'DELETE', {
+        encoded_path: session.encoded_path,
+        session_ids: ids
+      });
       // Only the conversations that ACTUALLY went lose their colour - one the
       // server could not delete keeps its tint.
       await this._colours.forget(data.removed_ids ?? ids);
-      // The kept listing names conversations that may have just gone.
-      this._branchCache = null;
       bar.value = 1;
       const liveIds = data.live_ids ?? [];
       // A kept conversation is the one outcome the cleanup must never state
@@ -1225,9 +1145,7 @@ export class AssistantSessionsPanel extends Widget {
     } catch (err) {
       bar.remove();
       message.classList.add('jp-AiAssistantsPanel-cleanupError');
-      message.textContent = `Cleanup failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
+      message.textContent = `Cleanup failed: ${errorMessage(err)}`;
     }
   }
 
@@ -1342,7 +1260,7 @@ export class AssistantSessionsPanel extends Widget {
     this._deleteToTrash = deleteToTrash;
     this._renameNewButton?.();
     // Guarded on the VALUE, not on the call: `reconcile` re-sends the same
-    // root every status tick, so a changed-guard redraws exactly once, on the
+    // root on every reconcile, so a changed-guard redraws exactly once, on the
     // '' -> root transition. `_sessions` stands in for "the shell is built and
     // rows are on screen" - it is null until the first `_fetch` answers, which
     // is what keeps the constructor's own `setRoot` from reaching `_render`
@@ -1457,8 +1375,7 @@ export class AssistantSessionsPanel extends Widget {
         // (DEF-PANE-345).
         const found =
           (await this._terminals.cached(folder, row.session_id)) ??
-          (await this._terminals.findForSession(row.session_id, folder))
-            ?.widget;
+          (await this._terminals.findForSession(row.session_id, folder));
         if (found) {
           this._terminals.focus(found);
           return found;
@@ -1476,11 +1393,10 @@ export class AssistantSessionsPanel extends Widget {
         // (ACC-LNCH-147).
         mode: this._launchMode()
       };
-      const answer = await requestProvider<ILaunchArgvResponse>(
-        this._descriptor.id,
+      const answer = await this._send<ILaunchArgvResponse>(
         'launch-argv',
-        this._serverSettings,
-        { method: 'POST', body: JSON.stringify(request) }
+        'POST',
+        request
       );
       argv = answer.argv;
       conversation = request.session_id ?? request.new_session_id;
@@ -1592,7 +1508,7 @@ export class AssistantSessionsPanel extends Widget {
     const click = ++openClicks;
     try {
       await this._terminals.inClickOrder(() =>
-        this._branchByServerCopy(session, undefined, force, busy, click)
+        this._branchByServerCopy(session, force, busy, click)
       );
     } finally {
       endSpinner(busy);
@@ -1605,10 +1521,9 @@ export class AssistantSessionsPanel extends Widget {
    * branch. `spinner` is the click's token, which the launch joins. */
   private async _branchByServerCopy(
     session: ISession,
-    name: string | undefined,
     force: string | undefined,
     spinner: number,
-    click = ++openClicks
+    click: number
   ): Promise<void> {
     // Let the parent's colour settle before the server reads it (DEF-74). The
     // server copies the store entry while minting the fork, so a colour picked
@@ -1627,20 +1542,11 @@ export class AssistantSessionsPanel extends Widget {
     // of its terminal can still fail, which is a different thing to report.
     let minted = false;
     try {
-      const fork = await requestProvider<IForkResponse>(
-        this._descriptor.id,
-        'branch',
-        this._serverSettings,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            encoded_path: session.encoded_path,
-            session_id: session.session_id,
-            name,
-            base_name: session.name
-          })
-        }
-      );
+      const fork = await this._send<IForkResponse>('branch', 'POST', {
+        encoded_path: session.encoded_path,
+        session_id: session.session_id,
+        base_name: session.name
+      });
       minted = true;
       // The fork route has already written the child's pin, so a row click
       // still opening from before the Branch must not put the parent back
@@ -1671,7 +1577,6 @@ export class AssistantSessionsPanel extends Widget {
       // minting this fork, from a read taken server-side at request time -
       // strictly fresher than the click-time read this would repeat, and the
       // frontend's value simply overwrote it on every server-copy fork.
-      this._branchCache = null;
       await this._terminals.launch(
         {
           project_path: session.project_path,
@@ -1774,19 +1679,11 @@ export class AssistantSessionsPanel extends Widget {
       return;
     }
     try {
-      const result = await requestProvider<IRenameResponse>(
-        this._descriptor.id,
-        'rename',
-        this._serverSettings,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            encoded_path: session.encoded_path,
-            session_id: session.session_id,
-            name
-          })
-        }
-      );
+      const result = await this._send<IRenameResponse>('rename', 'POST', {
+        encoded_path: session.encoded_path,
+        session_id: session.session_id,
+        name
+      });
       // The stored name, never the typed one - a store may normalise what it
       // writes, and echoing the request would report a name that is not on
       // disk.
@@ -1794,9 +1691,6 @@ export class AssistantSessionsPanel extends Widget {
     } catch (err) {
       Notification.error(this._renameError(err), { autoClose: 4000 });
     } finally {
-      // The switcher submenu labels branches from this cache, so a stale one
-      // would keep showing the old name next to the new row title.
-      this._branchCache = null;
       await this._fetch().catch(() => undefined);
     }
   }
@@ -1812,7 +1706,7 @@ export class AssistantSessionsPanel extends Widget {
     if ((err as Error)?.message === 'rename_failed') {
       return `${this._descriptor.label} would not store a name for this conversation.`;
     }
-    return `Rename failed: ${err instanceof Error ? err.message : String(err)}`;
+    return `Rename failed: ${errorMessage(err)}`;
   }
 
   /** Make another conversation the row's current one. `click` is the number
@@ -1876,18 +1770,10 @@ export class AssistantSessionsPanel extends Widget {
     sessionId: string
   ): Promise<void> {
     try {
-      const result = await requestProvider<ISwitchResponse>(
-        this._descriptor.id,
-        'switch',
-        this._serverSettings,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            encoded_path: session.encoded_path,
-            session_id: sessionId
-          })
-        }
-      );
+      const result = await this._send<ISwitchResponse>('switch', 'POST', {
+        encoded_path: session.encoded_path,
+        session_id: sessionId
+      });
       if (result.current !== result.requested) {
         Notification.warning(
           'That conversation could not be made the current one.',
@@ -1898,7 +1784,7 @@ export class AssistantSessionsPanel extends Widget {
       Notification.error(
         isResponseStatus(err, 404)
           ? 'That conversation no longer exists - the list has been refreshed.'
-          : `Switch failed: ${err instanceof Error ? err.message : String(err)}`,
+          : `Switch failed: ${errorMessage(err)}`,
         { autoClose: 4000 }
       );
     } finally {
@@ -1915,31 +1801,26 @@ export class AssistantSessionsPanel extends Widget {
     sessionIds: string[]
   ): Promise<number | null> {
     try {
-      const result = await requestProvider<IDeleteSessionsResponse>(
-        this._descriptor.id,
+      const result = await this._send<IDeleteSessionsResponse>(
         'sessions',
-        this._serverSettings,
+        'DELETE',
         {
-          method: 'DELETE',
-          body: JSON.stringify({
-            encoded_path: session.encoded_path,
-            session_ids: sessionIds
-          })
+          encoded_path: session.encoded_path,
+          session_ids: sessionIds
         }
       );
       // A deleted conversation leaves no colour entry behind - but only the
       // ids the server says it removed, so a refused delete keeps its tint.
       await this._colours.forget(result.removed_ids ?? sessionIds);
-      // The kept listing names conversations that may have just gone.
-      this._branchCache = null;
       const kept = keptCopy(result.live_ids);
       if (kept) {
         Notification.info(kept, { autoClose: 4000 });
       }
       return result.removed_count;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      Notification.error(`Delete failed: ${message}`, { autoClose: 4000 });
+      Notification.error(`Delete failed: ${errorMessage(err)}`, {
+        autoClose: 4000
+      });
       return null;
     } finally {
       await this._fetch().catch(() => undefined);
@@ -1959,7 +1840,7 @@ export class AssistantSessionsPanel extends Widget {
     }
     return requestProvider<IBranchesResponse>(
       this._descriptor.id,
-      withQuery('branches', params),
+      'branches' + URLExt.objectToQueryString(params),
       this._serverSettings,
       { cache: 'no-store' }
     );
@@ -1970,7 +1851,7 @@ export class AssistantSessionsPanel extends Widget {
   /** Apply the presentation-mode setting. Basename collisions in name mode are
    * resolved separately in `_disambiguate`. */
   private _displayName(s: ISession): string {
-    const folder = this._basename(s.project_path) || s.encoded_path;
+    const folder = PathExt.basename(s.project_path) || s.encoded_path;
     if (this._presentationMode === 'path') {
       return this._displayPath(s.project_path) || folder;
     }
@@ -1980,14 +1861,6 @@ export class AssistantSessionsPanel extends Widget {
       return s.name;
     }
     return folder;
-  }
-
-  private _basename(p: string): string {
-    if (!p) {
-      return '';
-    }
-    const parts = p.split('/').filter(Boolean);
-    return parts[parts.length - 1] || '';
   }
 
   /** Walk path tails until every name in a colliding group is unique. Name-mode
@@ -2482,7 +2355,7 @@ export class AssistantSessionsPanel extends Widget {
     if (variant) {
       // The row click launches with this, and the menu is the only other place
       // that says so.
-      lines.push(`Launch mode: ${variant.label}`);
+      lines.push(`Launch mode: ${variant.menuLabel}`);
     }
     if (s.session_id) {
       lines.push(`Session id: ${s.session_id}`);
@@ -2576,7 +2449,7 @@ export class AssistantSessionsPanel extends Widget {
   }
 
   private _setRefreshSpinning(on: boolean): void {
-    this._refreshBtn?.classList.toggle('jp-mod-spinning', on);
+    this._refreshBtn.classList.toggle('jp-mod-spinning', on);
   }
 
   private _setActiveRow(row: HTMLElement | null): void {
@@ -2593,12 +2466,6 @@ export class AssistantSessionsPanel extends Widget {
     return commandId(this._descriptor.id, action);
   }
 
-  /** Launch modes that produce a menu variant - the assistant's own
-   * skip-approval switch, under the assistant's own name. */
-  private get _variantModes(): ILaunchMode[] {
-    return this._descriptor.launchModes.filter(m => !!m.menuLabel);
-  }
-
   /** The launch mode a PLAIN action resolves to right now, or null.
    *
    * Every marking below hangs off this rather than off `force`, because a mode
@@ -2606,35 +2473,26 @@ export class AssistantSessionsPanel extends Widget {
    * forced variant then puts the warning on the SAFER-looking of two entries
    * that build a byte-identical launch, and the unmarked one is the default
    * the user clicks. */
-  private _resolvedVariant(): IResolvedLaunchMode | null {
-    const resolved = resolvedLaunchModeEntry(
-      this._descriptor.launchModes,
-      this._modes
-    );
-    return resolved;
+  private _resolvedVariant(): ILaunchMode | null {
+    return resolvedLaunchModeEntry(this._descriptor.launchModes, this._modes);
   }
 
   /** The variant suffix a plain item wears while that mode is in force. */
   private _variantSuffix(): string {
     const resolved = this._resolvedVariant();
-    return resolved ? ` (${resolved.label})` : '';
+    return resolved ? ` (${resolved.menuLabel})` : '';
   }
 
   /** Whether a forced variant would build the launch the plain item already
    * builds - a mode left on in settings makes the plain item carry it, so the
    * variant beside it would be a second entry for one outcome. */
   private _buildsSameLaunch(mode: ILaunchMode): boolean {
-    const forced = resolveLaunchMode(
-      this._descriptor.launchModes,
-      this._modes,
-      mode.id
-    );
-    return !!forced && forced === this._launchMode();
+    return mode.id === this._launchMode();
   }
 
   /** The glyph, only where the mode WIDENS what runs without asking. */
   private _variantIcon(): LabIcon | undefined {
-    return this._resolvedVariant()?.unsafe ? shieldIcon : undefined;
+    return this._resolvedVariant() ? shieldIcon : undefined;
   }
 
   /* These commands go on the private CommandRegistry built below, which only
@@ -2663,12 +2521,9 @@ export class AssistantSessionsPanel extends Widget {
     this._commands.addCommand(this._cmd('resume'), {
       // Resuming a conversation a live worker holds stops that worker first,
       // so a provider that has workers says which of the two this row gets.
-      label: () => {
-        const variant = this._resolvedVariant();
-        const verb = this._hooks.resumeLabel?.(active()) ?? 'Resume';
-        return variant ? `${verb} (${variant.label})` : verb;
-      },
-      icon: () => (this._resolvedVariant()?.unsafe ? shieldIcon : undefined),
+      label: () =>
+        `${this._hooks.resumeLabel?.(active()) ?? 'Resume'}${this._variantSuffix()}`,
+      icon: () => this._variantIcon(),
       execute: () => {
         const s = active();
         if (s) {
@@ -2677,7 +2532,7 @@ export class AssistantSessionsPanel extends Widget {
       }
     });
 
-    for (const mode of this._variantModes) {
+    for (const mode of this._descriptor.launchModes) {
       this._commands.addCommand(this._cmd(`resume-${mode.id}`), {
         // The same verb as the plain item, so a row a live worker holds says
         // here too that the worker is stopped first.
@@ -2701,7 +2556,7 @@ export class AssistantSessionsPanel extends Widget {
         execute: () => void this._newSession(mode.id)
       });
       this._commands.addCommand(this._cmd(`branch-session-${mode.id}`), {
-        label: mode.menuLabel as string,
+        label: mode.menuLabel,
         icon: shieldIcon,
         isVisible: () => !this._buildsSameLaunch(mode),
         execute: () => void this._branchSession(mode.id)
@@ -2866,6 +2721,14 @@ export class AssistantSessionsPanel extends Widget {
       }
     });
 
+    // The one entry of a branch submenu with no conversations to list: it says
+    // why.
+    this._commands.addCommand(this._cmd('branch-note'), {
+      label: args => String(args.label ?? ''),
+      isEnabled: () => false,
+      execute: () => undefined
+    });
+
     this._commands.addCommand(this._cmd('manage-sessions'), {
       label: () => `Manage Sessions... (${this._lastBranches.length})`,
       execute: () => this._openManagePopup('switch')
@@ -2882,11 +2745,7 @@ export class AssistantSessionsPanel extends Widget {
       // Names the mode the launch carries, like Resume, `+` and Branch Session
       // do - this item opens a terminal, so the mode in force applies to it and
       // this was the one launch surface that stayed silent about it.
-      label: args => {
-        const base = String(args.label ?? '');
-        const variant = this._resolvedVariant();
-        return variant ? `${base} (${variant.label})` : base;
-      },
+      label: args => `${args.label ?? ''}${this._variantSuffix()}`,
       // Intent glyph, not row state - see switch-branch above.
       icon: terminalIcon,
       execute: args => {
@@ -2963,7 +2822,8 @@ export class AssistantSessionsPanel extends Widget {
    * means every variant builds the launch the plain item already builds, so a
    * menu offering both is a menu with one entry. */
   private _visibleVariantCount(): number {
-    return this._variantModes.filter(m => !this._buildsSameLaunch(m)).length;
+    return this._descriptor.launchModes.filter(m => !this._buildsSameLaunch(m))
+      .length;
   }
 
   private _buildMenus(): void {
@@ -2971,14 +2831,15 @@ export class AssistantSessionsPanel extends Widget {
     // row context menu.
     this._newSessionMenu = this._menu();
     this._newSessionMenu.addItem({ command: this._cmd('new-session') });
-    for (const mode of this._variantModes) {
+    for (const mode of this._descriptor.launchModes) {
       this._newSessionMenu.addItem({
         command: this._cmd(`new-session-${mode.id}`)
       });
     }
 
-    // Lists the project's other conversations. Items are rebuilt on every
-    // context-menu open from a fresh branches fetch.
+    // Lists the project's other conversations. Items are rebuilt when the
+    // context menu opens on a branched row, and again when the branches fetch
+    // answers after that.
     this._switchSubmenu = this._menu();
     this._switchSubmenu.title.label = this._trans.__(
       'Switch and Manage Sessions'
@@ -2999,7 +2860,7 @@ export class AssistantSessionsPanel extends Widget {
     this._branchSessionMenu.title.label = this._trans.__('Branch Session');
     this._branchSessionMenu.title.icon = branchIcon;
     this._branchSessionMenu.addItem({ command: this._cmd('branch-session') });
-    for (const mode of this._variantModes) {
+    for (const mode of this._descriptor.launchModes) {
       this._branchSessionMenu.addItem({
         command: this._cmd(`branch-session-${mode.id}`)
       });
@@ -3057,9 +2918,10 @@ export class AssistantSessionsPanel extends Widget {
   }
 
   /** Rebuild the context menu's items. Lumino submenu items have no
-   * `isVisible` hook, so the menu is rebuilt per open and a branch submenu is
-   * inserted only when the row actually has branches - a capability the
-   * provider lacks is absent, not shown and disabled. */
+   * `isVisible` hook, so the menu is rebuilt per open and the branch submenus
+   * are inserted only when the row has branches or its listing has not said
+   * otherwise - a capability the provider lacks is absent, not shown and
+   * disabled. */
   private _rebuildContextMenu(withBranches: boolean): void {
     this._contextMenu.clearItems();
     const add = (action: string): void => {
@@ -3067,7 +2929,7 @@ export class AssistantSessionsPanel extends Widget {
     };
 
     add('resume');
-    for (const mode of this._variantModes) {
+    for (const mode of this._descriptor.launchModes) {
       add(`resume-${mode.id}`);
     }
     add('open-terminal');
@@ -3109,8 +2971,9 @@ export class AssistantSessionsPanel extends Widget {
   }
 
   /** Open the row context menu, populating the branch submenus first when the
-   * project holds more than one conversation. A fetch failure - or one too
-   * slow to wait for - opens the menu without them rather than not at all.
+   * project holds more than one conversation. A fetch that failed, or is too
+   * slow to wait for, opens the menu with both submenus saying so, and a late
+   * answer fills them in place (ACC-SESS-278-SWITCHER-ALWAYS).
    *
    * Everything before the menu is built is raced against one budget, because
    * every await here is a window in which the user right-clicks again. A
@@ -3130,23 +2993,22 @@ export class AssistantSessionsPanel extends Widget {
     // screen, so a loser writing them retargets someone else's menu - down to
     // `Reset Tab Colours` dropping the colours of a project the user is not
     // looking at, since the colour store is keyed by provider, not by project.
-    const branches = async (): Promise<IBranchesResponse | null> => {
-      if (session.extra_sessions <= 0) {
-        return null;
+    const branched = session.extra_sessions > 0;
+    const answer: { data?: IBranchesResponse; failure?: string } = {};
+    const branches = async (): Promise<void> => {
+      if (!branched) {
+        return;
       }
       try {
-        const fetched = await this._fetchBranches(session);
-        // Kept under the project it describes, even when this open has already
-        // given up on it: a project whose listing outruns the budget would
-        // otherwise never show its branch submenus on ANY open. Never
-        // `_lastBranches` - that is the menu's own state and is written after
-        // the guard, for the row being opened, by whoever wins.
-        this._branchCache = { path: session.encoded_path, data: fetched };
-        return fetched;
-      } catch {
-        return null;
+        answer.data = await this._fetchBranches(session);
+      } catch (err) {
+        answer.failure = this._trans.__(
+          'Could not list the conversations: %1',
+          errorMessage(err)
+        );
       }
     };
+    const listing = branches();
     // The reconcile is what MOVES a colour just picked on a tab into the
     // store, so without it the release stays invisible until the next tick -
     // the whole first half-minute after the gesture that creates the need.
@@ -3157,34 +3019,28 @@ export class AssistantSessionsPanel extends Widget {
     // Nothing here may hold the menu hostage. `requestAPI` is bounded, but at
     // 60s - seventy-five times this budget - so a suspended connection would
     // otherwise cost the user Open, Copy Path and Remove for up to a minute;
-    // past the budget the menu opens on what is already cached, and the work
-    // completes for the next right-click.
-    const data = await Promise.race([
-      Promise.all([branches(), colours]).then(([fetched]) => fetched),
-      new Promise<IBranchesResponse | null>(resolve =>
-        window.setTimeout(() => resolve(null), MENU_STATE_BUDGET_MS)
-      )
+    // past the budget the menu opens on what is already known.
+    await Promise.race([
+      Promise.all([listing, colours]),
+      new Promise(resolve => window.setTimeout(resolve, MENU_STATE_BUDGET_MS))
     ]);
     if (generation !== this._menuGeneration) {
       return;
     }
-    // A fetch that lost the race may have landed since, or on an earlier open.
-    // Only when one was actually attempted: `branches()` also answers null for
-    // a row with no other conversations, and serving the cache there would
-    // resurrect a list the user has just cleaned up - submenus offering
-    // conversations that no longer exist, on every open, for good.
-    const known =
-      data ??
-      (session.extra_sessions > 0 &&
-      this._branchCache?.path === session.encoded_path
-        ? this._branchCache.data
-        : null);
+    const known = answer.data;
     const branchList: IBranch[] = known?.branches ?? [];
     const hasBranches = branchList.length > 0;
+    const settled = !!(answer.data || answer.failure);
     if (known) {
       this._lastBranches = branchList;
       this._lastBranchesCurrent = known.current;
       this._fillBranchSubmenus(branchList);
+    } else if (branched) {
+      this._fillBranchSubmenus(
+        [],
+        answer.failure ?? this._trans.__('Loading conversations...'),
+        session.extra_sessions
+      );
     }
     // Hand-set colours only. A branch's inherited tint is its identity, not a
     // preference to take back - offering it here would let one click scatter
@@ -3210,20 +3066,74 @@ export class AssistantSessionsPanel extends Widget {
         // release itself runs.
         !this._colours.isPending(id)
     );
-    this._rebuildContextMenu(hasBranches);
+    this._rebuildContextMenu(hasBranches || (branched && !known));
     this._contextMenu.open(x, y);
+    if (!branched || settled) {
+      return;
+    }
+
+    await listing;
+    const menu = this._contextMenu;
+    // A submenu is open and another entry is active. The pointer may be on its
+    // way into that submenu, which a refill would close, so it gets one wait
+    // that is longer than Lumino's 300 ms close timer. Only one: an arrow key
+    // starts no timer, so this state can last.
+    if (menu.childMenu && menu.activeItem?.submenu !== menu.childMenu) {
+      await new Promise(resolve => window.setTimeout(resolve, 350));
+    }
+    if (generation !== this._menuGeneration || !menu.isAttached) {
+      return;
+    }
+    if (answer.data) {
+      this._lastBranches = answer.data.branches;
+      this._lastBranchesCurrent = answer.data.current;
+    }
+    const late = answer.data?.branches ?? [];
+    // Changing the items of an attached Lumino menu closes it. An open submenu
+    // whose own entry is active is opened again.
+    const open = menu.childMenu;
+    this._fillBranchSubmenus(
+      late,
+      answer.failure ??
+        (late.length ? '' : this._trans.__('There are no other conversations')),
+      answer.data ? late.length : session.extra_sessions
+    );
+    // The row menu draws the submenu titles, which carry the count.
+    menu.update();
+    if (open && !open.isAttached && menu.activeItem?.submenu === open) {
+      menu.triggerActiveItem();
+      // `triggerActiveItem` activates the first entry, as for a key press.
+      open.activeItem = null;
+    }
   }
 
   /** Refill both branch submenus for one project. Called only once an open has
    * proved it is still the current one - these are shared widgets, and the
-   * menu on screen renders whatever they last held. */
-  private _fillBranchSubmenus(branches: IBranch[]): void {
+   * menu on screen renders whatever they last held. With a `note` they hold
+   * that one disabled entry and no Manage Sessions, whose popup reads
+   * `_lastBranches`: until this row's list is known, that may be another's. */
+  private _fillBranchSubmenus(
+    branches: IBranch[],
+    note = '',
+    count = branches.length
+  ): void {
     // The submenu shows only the most recent few inline - fewest clicks for
     // often-used conversations; the full list plus management lives behind the
-    // always-present Manage Sessions popup.
+    // Manage Sessions popup.
     const inline = branches.slice(0, INLINE_BRANCH_LIMIT);
     this._switchSubmenu.clearItems();
-    this._switchSubmenu.title.label = `Switch and Manage Sessions (${branches.length})`;
+    this._switchSubmenu.title.label = `Switch and Manage Sessions (${count})`;
+    this._openBranchSubmenu.clearItems();
+    this._openBranchSubmenu.title.label = `Open Branched Conversation (${count})`;
+    if (note) {
+      for (const menu of [this._switchSubmenu, this._openBranchSubmenu]) {
+        menu.addItem({
+          command: this._cmd('branch-note'),
+          args: { label: note }
+        });
+      }
+      return;
+    }
     for (const b of inline) {
       this._switchSubmenu.addItem({
         command: this._cmd('switch-branch'),
@@ -3234,8 +3144,6 @@ export class AssistantSessionsPanel extends Widget {
     this._switchSubmenu.addItem({ command: this._cmd('manage-sessions') });
 
     // Same conversations, but each launches its own terminal directly.
-    this._openBranchSubmenu.clearItems();
-    this._openBranchSubmenu.title.label = `Open Branched Conversation (${branches.length})`;
     for (const b of inline) {
       this._openBranchSubmenu.addItem({
         command: this._cmd('open-branch'),
@@ -3285,9 +3193,7 @@ export class AssistantSessionsPanel extends Widget {
    * Open Branched Conversation submenu: the button launches a terminal, so it
    * names the mode that launch carries. */
   private _openBranchTitle(): string {
-    const base = 'Open this conversation in its own terminal';
-    const variant = this._resolvedVariant();
-    return variant ? `${base} (${variant.label})` : base;
+    return `Open this conversation in its own terminal${this._variantSuffix()}`;
   }
 
   /** The live-worker chip for a branch row, when the provider has workers at
@@ -3376,15 +3282,15 @@ export class AssistantSessionsPanel extends Widget {
   private readonly _expandedKey: string;
   private readonly _removingPaths: Set<string> = new Set();
   private _bodyEl!: HTMLDivElement;
-  private _loadingEl: HTMLElement | null = null;
-  private _errorEl: HTMLElement | null = null;
-  private _refreshBtn: HTMLButtonElement | null = null;
+  private _loadingEl!: HTMLElement;
+  private _errorEl!: HTMLElement;
+  private _refreshBtn!: HTMLButtonElement;
   /** Clicks on the Refresh button - see `refresh`. */
   private _refreshClicks = 0;
-  private _filterBtn: HTMLButtonElement | null = null;
-  private _searchEl: HTMLInputElement | null = null;
-  private _searchWrapEl: HTMLDivElement | null = null;
-  private _searchClearEl: HTMLButtonElement | null = null;
+  private _filterBtn!: HTMLButtonElement;
+  private _searchEl!: HTMLInputElement;
+  private _searchWrapEl!: HTMLDivElement;
+  private _searchClearEl!: HTMLButtonElement;
   private _sessions: ISession[] | null = null;
   private _expanded: Record<SectionKey, boolean>;
   /** Which row carries each section's single tab stop, by encoded path. */
@@ -3406,9 +3312,6 @@ export class AssistantSessionsPanel extends Widget {
   /** Bumped per context-menu open, so a slow one that has been superseded
    * knows to touch nothing. */
   private _menuGeneration = 0;
-  /** The last branch listing fetched, and the project it belongs to. Read only
-   * when this open's own fetch did not arrive in time. */
-  private _branchCache: { path: string; data: IBranchesResponse } | null = null;
   /** The number and session id of the newest action that decided each
    * project's current conversation, by encoded path - see `_switchBranch`
    * (DEF-PANE-349). The id is kept so a fork's late server writes can be

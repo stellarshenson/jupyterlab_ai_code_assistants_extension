@@ -158,8 +158,8 @@ async def test_branch_names_skip_used_suffixes(jp_fetch, present, monkeypatch):
     made = []
     monkeypatch.setattr(provider.store, "list_branches", lambda *_: {
         "current": "parent", "total": 3,
-        "branches": [{"label": "analysis_1"}, {"label": "analysis_3"}] +
-                    [{"label": name} for name in made],
+        "branches": [{"session_id": name, "label": name}
+                     for name in ["analysis_1", "analysis_3", *made]],
     })
     monkeypatch.setattr(provider.store, "list_sessions", lambda *_: [
         {"encoded_path": "project", "name": "analysis"}
@@ -215,7 +215,7 @@ async def test_codex_new_launch_carries_native_id(
 
     def create(**kwargs):
         spawned.append(kwargs)
-        return type("Terminal", (), {"name": "native-id-terminal"})()
+        return {"name": "native-id-terminal"}
 
     # The launch route resolves its manager through ``self.settings``; a fake
     # hung on the handler class is never read, so the spawn landed in the real

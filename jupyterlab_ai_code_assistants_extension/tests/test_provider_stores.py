@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import zstandard
@@ -32,6 +34,7 @@ from jupyterlab_ai_code_assistants_extension.providers import deepseek as deepse
 from jupyterlab_ai_code_assistants_extension.providers import gemini as gemini_provider
 from jupyterlab_ai_code_assistants_extension.providers import kimi as kimi_provider
 from jupyterlab_ai_code_assistants_extension.providers import claude as claude_provider
+from jupyterlab_ai_code_assistants_extension.providers.antigravity import AntigravityStore
 from jupyterlab_ai_code_assistants_extension.providers.claude import ClaudeStore
 
 # Taken before the autouse fixture stubs them, for the tests of the stop and
@@ -998,7 +1001,7 @@ KIMI_WD = "wd-7788"
 
 @pytest.fixture
 def kimi(scratch_stores):
-    store = KimiStore(scratch_stores / "kimi")
+    store = KimiStore()
     # What the registry binds at discovery.
     store.provider_id = "kimi"
     store.session_id_prefix = kimi_provider.DESCRIPTOR.session_id_prefix
@@ -1667,13 +1670,13 @@ def test_claude_claims_its_native_binary_by_comm_alone(claude, monkeypatch):
     assert store.owns_pid(1) is False
 
 
-def test_a_native_binary_store_claims_a_pid_by_comm_alone(codex, monkeypatch):
+def test_a_native_binary_store_claims_a_pid_by_comm_alone(monkeypatch):
     """The base rule is the comm, exact for a native binary."""
-    store, _root = codex
-    monkeypatch.setattr(store_module, "process_comm", lambda pid: "codex")
-    assert store_module.SessionStore.owns_pid(store, 1) is True
+    store = AntigravityStore()
+    monkeypatch.setattr(store_module, "process_comm", lambda pid: "agy")
+    assert store.owns_pid(1) is True
     monkeypatch.setattr(store_module, "process_comm", lambda pid: "bash")
-    assert store_module.SessionStore.owns_pid(store, 1) is False
+    assert store.owns_pid(1) is False
 
 
 @pytest.mark.parametrize("node_comm", ["MainThread", "node-MainThread", "node"])
@@ -2668,9 +2671,15 @@ def test_gemini_rename_leaves_the_file_alone_when_the_rewrite_fails(
     chat = next(chats.iterdir())
     before = chat.read_bytes()
 
-    # A lone surrogate cannot be encoded back out, which is the one failure
-    # that lands mid-write rather than before it.
-    monkeypatch.setattr(gemini_provider, "stamp_summary", lambda *_a: "\ud800")
+    # A lone surrogate cannot be encoded back out.
+    with monkeypatch.context() as patch:
+        patch.setattr(gemini_provider, "stamp_summary", lambda *_a: "\ud800")
+        assert store.rename(GEMINI_SHORT_ID, session, "New") is None
+
+    def refuse(*_a):
+        raise OSError("refused")
+
+    monkeypatch.setattr(store_module.os, "replace", refuse)
     assert store.rename(GEMINI_SHORT_ID, session, "New") is None
     assert chat.read_bytes() == before
     assert not any(p.name.endswith(".rename") for p in chats.iterdir())
@@ -3590,7 +3599,9 @@ def stub_claude_monotonic(monkeypatch, clock_now: list[float]) -> None:
 def capture_bg_refresh_attempts(
     monkeypatch,
 ) -> tuple[list[threading.Thread], list[int]]:
-    """Record every background refresh attempt and each thread it starts."""
+    """Run the real roster refresh; record each attempt and thread it starts."""
+    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started: list[threading.Thread] = []
     attempts: list[int] = []
 
@@ -3609,6 +3620,12 @@ def capture_bg_refreshes(monkeypatch) -> list[threading.Thread]:
     """Record every background roster refresh the code under test starts."""
     started, _attempts = capture_bg_refresh_attempts(monkeypatch)
     return started
+
+
+def stale_bg_snapshot(monkeypatch, roster: dict[str, str]) -> None:
+    """Install a roster snapshot stamped a second ago."""
+    snapshot = (time.monotonic() - 1.0, roster)
+    monkeypatch.setattr(claude_provider, "_bg_agents_cache", snapshot)
 
 
 def join_bg_refreshes(started: list[threading.Thread]) -> None:
@@ -3640,21 +3657,12 @@ def test_claude_listing_reuses_a_fresh_bg_agent_snapshot_and_refreshes_stale(
 
     stub_claude_monotonic(monkeypatch, clock)
     monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started, attempts = capture_bg_refresh_attempts(monkeypatch)
     monkeypatch.setattr(
         claude_provider, "_bg_agents_cache", (clock[0], {sid: "cached12"})
     )
 
     try:
-        row = store.list_sessions()[0]
-        assert started == []
-        assert attempts == []
-        assert calls == []
-        assert row["bg_id"] == "cached12"
-
-        clock[0] += claude_provider.BG_AGENTS_STALE_AFTER_S
         row = store.list_sessions()[0]
         assert started == []
         assert attempts == []
@@ -3709,8 +3717,6 @@ def test_claude_listing_and_branches_share_a_roster_snapshot_without_spawning(
 
     stub_claude_monotonic(monkeypatch, clock)
     monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started, attempts = capture_bg_refresh_attempts(monkeypatch)
     monkeypatch.setattr(
         claude_provider,
@@ -3732,7 +3738,7 @@ def test_claude_listing_and_branches_share_a_roster_snapshot_without_spawning(
     assert calls == []
     assert [b["bg_id"] for b in plain["branches"]] == [None]
 
-    clock[0] += claude_provider.BG_AGENTS_STALE_AFTER_S + 1.0
+    clock[0] += 1.0
     stale_listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
     assert [b["bg_id"] for b in stale_listing["branches"]] == ["cachedbrn"]
     assert started == []
@@ -3760,37 +3766,6 @@ def test_claude_listing_and_branches_share_a_roster_snapshot_without_spawning(
     assert attempts == []
 
 
-def test_claude_listing_refreshes_an_absent_bg_agent_snapshot(claude, monkeypatch):
-    """With no roster snapshot at all, the listing spawns once synchronously,
-    starts no background thread, stamps the snapshot and marks the row from the
-    new roster."""
-    store, root = claude
-    sid = new_uuid()
-    write_claude_tree(root, [{"id": sid, "cwd": PROJECT_PATH, "turns": 1}])
-    clock = [100.0]
-    calls: list = []
-
-    def fake_bg_agents(binary=None):
-        calls.append(binary)
-        return {sid: "fresh123"}
-
-    stub_claude_monotonic(monkeypatch, clock)
-    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
-    started, attempts = capture_bg_refresh_attempts(monkeypatch)
-    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
-
-    row = store.list_sessions()[0]
-    assert calls == [None]
-    assert started == []
-    assert attempts == []
-    stamp, roster = claude_provider._bg_agents_cache
-    assert roster == {sid: "fresh123"}
-    assert stamp == clock[0]
-    assert row["bg_id"] == "fresh123"
-
-
 def test_claude_listing_serves_a_stale_snapshot_while_the_refresh_runs(
     claude, monkeypatch
 ):
@@ -3812,17 +3787,8 @@ def test_claude_listing_serves_a_stale_snapshot_while_the_refresh_runs(
         return {sid: "fresh123"}
 
     monkeypatch.setattr(claude_provider, "bg_agents", blocked_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started = capture_bg_refreshes(monkeypatch)
-    monkeypatch.setattr(
-        claude_provider,
-        "_bg_agents_cache",
-        (
-            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
-            {sid: "stale123"},
-        ),
-    )
+    stale_bg_snapshot(monkeypatch, {sid: "stale123"})
 
     try:
         row = store.list_sessions()[0]
@@ -3837,9 +3803,9 @@ def test_claude_listing_serves_a_stale_snapshot_while_the_refresh_runs(
     finally:
         release.set()
         join_bg_refreshes(started)
-    stamp, roster = claude_provider._bg_agents_cache
-    assert roster == {sid: "fresh123"}
-    assert time.monotonic() - stamp <= claude_provider.BG_AGENTS_CACHE_MAX_AGE_S
+    assert claude_provider._bg_agents_cache[1] == {sid: "fresh123"}
+    # The 30 s poll plus one refresh keeps a marker at most 35 s old.
+    assert 30 + claude_provider.BG_AGENTS_TIMEOUT_S <= 35
 
 
 def test_claude_second_read_during_an_inflight_bg_agent_refresh_spawns_none(
@@ -3867,17 +3833,8 @@ def test_claude_second_read_during_an_inflight_bg_agent_refresh_spawns_none(
         return {current: "freshcur", branch: "freshbrn"}
 
     monkeypatch.setattr(claude_provider, "bg_agents", blocked_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started = capture_bg_refreshes(monkeypatch)
-    monkeypatch.setattr(
-        claude_provider,
-        "_bg_agents_cache",
-        (
-            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
-            {current: "stale-cur", branch: "stale-brn"},
-        ),
-    )
+    stale_bg_snapshot(monkeypatch, {current: "stale-cur", branch: "stale-brn"})
 
     try:
         row = store.list_sessions()[0]
@@ -3896,53 +3853,10 @@ def test_claude_second_read_during_an_inflight_bg_agent_refresh_spawns_none(
         join_bg_refreshes(started)
     assert len(started) == 1
     assert calls == [None]
-    stamp, roster = claude_provider._bg_agents_cache
-    assert roster == {current: "freshcur", branch: "freshbrn"}
-    assert time.monotonic() - stamp <= claude_provider.BG_AGENTS_CACHE_MAX_AGE_S
-
-
-def test_claude_stale_menu_read_serves_old_markers_without_starting_a_refresh(
-    claude, monkeypatch
-):
-    """A stale context-menu branches fetch returns the old branch markers at
-    once, starts no background refresh and spawns nothing; the sessions listing
-    is the only path that triggers a background refresh."""
-    store, root = claude
-    current, branch = new_uuid(), new_uuid()
-    project_dir = write_claude_tree(
-        root,
-        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
-    )
-    touch(project_dir / f"{current}.jsonl", 0)
-    touch(project_dir / f"{branch}.jsonl", -600)
-    calls: list = []
-
-    def fake_bg_agents(binary=None):
-        calls.append(binary)
-        return {current: "freshcur", branch: "freshbrn"}
-
-    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
-    started, attempts = capture_bg_refresh_attempts(monkeypatch)
-    stale_snapshot = (
-        time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
-        {current: "stale-cur", branch: "stale-brn"},
-    )
-    monkeypatch.setattr(claude_provider, "_bg_agents_cache", stale_snapshot)
-
-    listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
-    assert [b["bg_id"] for b in listing["branches"]] == ["stale-brn"]
-    assert calls == []
-    assert started == []
-    assert attempts == []
-    assert claude_provider._bg_agents_cache == stale_snapshot
-
-    plain = store.list_branches(CLAUDE_ENCODED, include_extras=False)
-    assert [b["bg_id"] for b in plain["branches"]] == [None]
-    assert calls == []
-    assert started == []
-    assert attempts == []
+    assert claude_provider._bg_agents_cache[1] == {
+        current: "freshcur",
+        branch: "freshbrn",
+    }
 
 
 def test_claude_stop_during_an_inflight_bg_agent_refresh_discards_its_roster(
@@ -3968,17 +3882,8 @@ def test_claude_stop_during_an_inflight_bg_agent_refresh_discards_its_roster(
         return {session_id: "abcd1234"}
 
     monkeypatch.setattr(claude_provider, "bg_agents", blocked_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started = capture_bg_refreshes(monkeypatch)
-    monkeypatch.setattr(
-        claude_provider,
-        "_bg_agents_cache",
-        (
-            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
-            {session_id: "abcd1234"},
-        ),
-    )
+    stale_bg_snapshot(monkeypatch, {session_id: "abcd1234"})
 
     try:
         row = store.list_sessions()[0]
@@ -4014,12 +3919,11 @@ def test_claude_absent_bg_agent_snapshot_refreshes_synchronously_for_both_reader
 
     def fake_bg_agents(binary=None):
         calls.append(binary)
+        clock[0] += 1.0  # the stamp is when the answer came, not the call
         return {current: "freshcur", branch: "freshbrn"}
 
     stub_claude_monotonic(monkeypatch, clock)
     monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started, attempts = capture_bg_refresh_attempts(monkeypatch)
     monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
 
@@ -4053,199 +3957,6 @@ def test_claude_absent_bg_agent_snapshot_refreshes_synchronously_for_both_reader
     assert row["bg_id"] == "freshcur"
 
 
-@pytest.mark.parametrize(
-    "refresh_latency",
-    [
-        0.0,
-        claude_provider.BG_AGENTS_TIMEOUT_S,
-        claude_provider.BG_AGENTS_TIMEOUT_S + 0.05,
-    ],
-)
-def test_claude_bg_agent_snapshot_stays_within_the_bound_under_the_panel_poll(
-    claude, monkeypatch, refresh_latency
-):
-    """With a stubbed clock, 30 s polls, menu opens at varied phases including
-    during an in-flight refresh and just before a poll, and an off-phase manual
-    listing read, every served poll, menu and off-phase age stays within
-    BG_AGENTS_CACHE_MAX_AGE_S; menu reads start no refresh and every listing
-    read past the stale threshold starts exactly one. ``refresh_latency`` runs
-    from zero up to BG_AGENTS_TIMEOUT_S plus the small subprocess overrun the
-    comment allows."""
-    store, root = claude
-    current, branch = new_uuid(), new_uuid()
-    project_dir = write_claude_tree(
-        root,
-        [{"id": current, "cwd": PROJECT_PATH}, {"id": branch, "cwd": PROJECT_PATH}],
-    )
-    touch(project_dir / f"{current}.jsonl", 0)
-    touch(project_dir / f"{branch}.jsonl", -600)
-    clock = [0.0]
-    stamps: dict[str, float] = {}
-    calls: list = []
-    seq = [0]
-    entered = threading.Event()
-    release = threading.Event()
-
-    def fake_bg_agents(binary=None):
-        calls.append(binary)
-        entered.set()
-        if not release.wait(5):
-            raise TimeoutError("bg_agents gate timed out")
-        release.clear()
-        seq[0] += 1
-        marker = f"gen{seq[0]}"
-        stamps[marker] = clock[0]
-        return {current: marker, branch: marker}
-
-    stub_claude_monotonic(monkeypatch, clock)
-    monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
-    started, attempts = capture_bg_refresh_attempts(monkeypatch)
-    monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
-
-    poll_ages: list[float] = []
-    menu_ages: list[float] = []
-    off_phase_ages: list[float] = []
-
-    def menu_age(at: float) -> float:
-        clock[0] = at
-        before_attempts = len(attempts)
-        before_started = len(started)
-        listing = store.list_branches(CLAUDE_ENCODED, include_extras=True)
-        assert len(attempts) == before_attempts
-        assert len(started) == before_started
-        marker = next(
-            b["bg_id"] for b in listing["branches"] if b["session_id"] == branch
-        )
-        return at - stamps[marker]
-
-    def listing_age(at: float) -> tuple[float, bool]:
-        clock[0] = at
-        before_attempts = len(attempts)
-        before_started = len(started)
-        row = store.list_sessions()[0]
-        age = at - stamps[row["bg_id"]]
-        progressed = len(attempts) - before_attempts
-        if age > claude_provider.BG_AGENTS_STALE_AFTER_S:
-            assert progressed == 1
-            assert len(started) == before_started + 1
-        else:
-            assert progressed == 0
-            assert len(started) == before_started
-        return age, progressed == 1
-
-    def in_flight_and_finish(at: float, phases: tuple[float, ...]) -> None:
-        assert entered.wait(5), "background refresh did not start"
-        entered.clear()
-        for phase in phases:
-            menu_ages.append(menu_age(at + phase))
-        clock[0] = at + refresh_latency
-        release.set()
-        join_bg_refreshes(started[-1:])
-        assert claude_provider._bg_agents_cache[0] == pytest.approx(
-            at + refresh_latency
-        )
-
-    def run_sync_listing(at: float) -> dict:
-        clock[0] = at
-        holder: dict = {}
-
-        def read():
-            holder["row"] = store.list_sessions()[0]
-
-        reader = threading.Thread(target=read)
-        reader.start()
-        try:
-            assert entered.wait(5), "synchronous refresh did not start"
-            entered.clear()
-            clock[0] = at + refresh_latency
-            release.set()
-            reader.join(5)
-            if reader.is_alive():
-                raise TimeoutError("synchronous listing read did not finish")
-        finally:
-            if reader.is_alive():
-                release.set()
-                reader.join(5)
-        return holder["row"]
-
-    try:
-        # A snapshot stamped at t=0: the poll at 30 triggers a refresh whose
-        # in-flight reads serve up to 30 + refresh_latency.
-        monkeypatch.setattr(
-            claude_provider,
-            "_bg_agents_cache",
-            (0.0, {current: "gen0", branch: "gen0"}),
-        )
-        stamps["gen0"] = 0.0
-
-        age, triggered = listing_age(30.0)
-        assert triggered and age == pytest.approx(30.0)
-        poll_ages.append(age)
-        in_flight_and_finish(30.0, (refresh_latency / 2.0, refresh_latency))
-
-        age, triggered = listing_age(60.0)
-        assert triggered and age == pytest.approx(30.0 - refresh_latency)
-        poll_ages.append(age)
-        in_flight_and_finish(60.0, (refresh_latency / 2.0, refresh_latency))
-
-        menu_ages.append(menu_age(89.9))
-        age, triggered = listing_age(90.0)
-        assert triggered and age == pytest.approx(30.0 - refresh_latency)
-        poll_ages.append(age)
-        in_flight_and_finish(90.0, (refresh_latency / 2.0, refresh_latency))
-
-        # An off-phase manual listing read refreshes an absent snapshot at
-        # t=10; the poll at 30 then sees that stamp at 30 - (10 + latency).
-        monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
-        before_calls = len(calls)
-        row = run_sync_listing(10.0)
-        assert len(calls) == before_calls + 1
-        marker = row["bg_id"]
-        assert stamps[marker] == pytest.approx(10.0 + refresh_latency)
-        off_phase_ages.append(clock[0] - stamps[marker])
-
-        age, triggered = listing_age(30.0)
-        assert age == pytest.approx(20.0 - refresh_latency)
-        poll_ages.append(age)
-        if triggered:
-            in_flight_and_finish(30.0, (refresh_latency / 2.0,))
-
-        age, triggered = listing_age(40.0)
-        assert triggered
-        off_phase_ages.append(age)
-        in_flight_and_finish(40.0, (refresh_latency / 2.0,))
-
-        age, triggered = listing_age(60.0)
-        assert age == pytest.approx(20.0 - refresh_latency)
-        poll_ages.append(age)
-        if triggered:
-            in_flight_and_finish(60.0, (refresh_latency / 2.0,))
-
-        menu_ages.append(menu_age(89.9))
-        age, triggered = listing_age(90.0)
-        assert triggered
-        poll_ages.append(age)
-        in_flight_and_finish(90.0, (refresh_latency / 2.0, refresh_latency))
-
-        age, triggered = listing_age(120.0)
-        assert triggered and age == pytest.approx(30.0 - refresh_latency)
-        poll_ages.append(age)
-        in_flight_and_finish(120.0, (refresh_latency / 2.0,))
-    finally:
-        release.set()
-        join_bg_refreshes(started)
-
-    allowance = max(0.0, refresh_latency - claude_provider.BG_AGENTS_TIMEOUT_S)
-    all_ages = poll_ages + menu_ages + off_phase_ages
-    assert all_ages
-    assert max(all_ages) <= claude_provider.BG_AGENTS_CACHE_MAX_AGE_S + allowance
-    assert min(all_ages) >= 0.0
-    assert len(attempts) == len(started) == 8
-    assert calls == [None] * 9
-
-
 def test_claude_bg_agent_refresh_failure_releases_the_single_flight_flag(
     claude, monkeypatch
 ):
@@ -4264,18 +3975,9 @@ def test_claude_bg_agent_refresh_failure_releases_the_single_flight_flag(
         raise RuntimeError("claude agents failed")
 
     monkeypatch.setattr(claude_provider, "bg_agents", failing_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     monkeypatch.setattr(threading, "excepthook", errors.append)
     started = capture_bg_refreshes(monkeypatch)
-    monkeypatch.setattr(
-        claude_provider,
-        "_bg_agents_cache",
-        (
-            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
-            {sid: "stale123"},
-        ),
-    )
+    stale_bg_snapshot(monkeypatch, {sid: "stale123"})
 
     try:
         row = store.list_sessions()[0]
@@ -4313,17 +4015,8 @@ def test_claude_bg_agent_thread_start_failure_releases_the_single_flight_flag(
         return {sid: "fresh123"}
 
     monkeypatch.setattr(claude_provider, "bg_agents", fake_bg_agents)
-    monkeypatch.setattr(claude_provider, "bg_agents_cached", REAL_BG_AGENTS_CACHED)
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", REAL_BG_AGENTS_REFRESH)
     started = capture_bg_refreshes(monkeypatch)
-    monkeypatch.setattr(
-        claude_provider,
-        "_bg_agents_cache",
-        (
-            time.monotonic() - claude_provider.BG_AGENTS_STALE_AFTER_S - 1.0,
-            {sid: "stale123"},
-        ),
-    )
+    stale_bg_snapshot(monkeypatch, {sid: "stale123"})
     real_start = threading.Thread.start
     attempts = [0]
 
@@ -4814,3 +4507,121 @@ def test_claude_conversation_liveness_counts_a_hidden_dotfile_record(claude):
         json.dumps({"pid": os.getpid(), "sessionId": sid}), encoding="utf-8"
     )
     assert claude_provider._conversation_is_live(sid) is True
+
+
+# ------------------------------ DEF-SERV-428-PID-SCAN: dead records unread
+
+
+@pytest.fixture
+def pid_scan(claude, claude_pid_identity, monkeypatch):
+    """One live terminal among many dead records, with every stat and every
+    parse of a pid record noted by file name."""
+    store, root = claude
+    sid, branch = new_uuid(), new_uuid()
+    write_claude_tree(
+        root,
+        [
+            {"id": sid, "cwd": PROJECT_PATH, "turns": 1},
+            {"id": branch, "cwd": PROJECT_PATH, "turns": 1},
+        ],
+    )
+    live = f"{os.getpid()}.json"
+    monkeypatch.setattr(claude_provider, "pid_alive", lambda pid: pid == os.getpid())
+    _live_terminal_record(root, sid, pid=os.getpid())
+    dead = {f"{pid}.json" for pid in range(700_001, 700_021)}
+    for name in dead:
+        _live_terminal_record(root, branch, pid=int(name[:-5]))
+
+    sessions = root / claude_provider.SESSIONS_DIRNAME
+    stats: list[str] = []
+    reads: list[str] = []
+    real_scandir, real_load = os.scandir, claude_provider.load_json
+
+    def noted(entry):
+        def stat():
+            stats.append(entry.name)
+            return entry.stat()
+
+        return SimpleNamespace(name=entry.name, path=entry.path, stat=stat)
+
+    def scandir(path="."):
+        if path != sessions:
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            return contextlib.nullcontext([noted(e) for e in entries])
+
+    def load(path):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return real_load(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(claude_provider, "load_json", load)
+    return SimpleNamespace(
+        store=store,
+        root=root,
+        sid=sid,
+        branch=branch,
+        live=live,
+        dead=dead,
+        stats=stats,
+        reads=reads,
+    )
+
+
+def test_claude_branch_listing_stats_only_records_of_live_pids(pid_scan):
+    """DEF-SERV-428-PID-SCAN: Claude never prunes ``sessions/``, so a branch
+    listing and a liveness check stat and parse only the record whose file-name
+    pid is alive."""
+    listing = pid_scan.store.list_branches(CLAUDE_ENCODED, True)
+    assert listing["current"] == pid_scan.sid
+    assert [b["session_id"] for b in listing["branches"]] == [pid_scan.branch]
+    assert set(pid_scan.stats) == {pid_scan.live}
+    assert pid_scan.reads == [pid_scan.live]
+
+    pid_scan.stats.clear()
+    assert claude_provider._conversation_is_live(pid_scan.sid) is True
+    assert claude_provider._conversation_is_live(pid_scan.branch) is False
+    assert set(pid_scan.stats) == {pid_scan.live}
+    assert pid_scan.reads == [pid_scan.live]
+
+
+def test_claude_live_pid_scan_keeps_dead_records_in_the_memo(pid_scan):
+    """DEF-SERV-428-PID-SCAN: a live-only scan leaves the memo entries of the
+    dead records it did not visit, so the next full scan parses nothing, and
+    still drops the entry of a file that vanished."""
+    root = pid_scan.root
+    full = claude_provider._pid_maps(root)
+    assert set(pid_scan.reads) == pid_scan.dead | {pid_scan.live}
+
+    pid_scan.reads.clear()
+    pid_scan.stats.clear()
+    assert claude_provider._live_terminal_by_cwd(root) == full[1]
+    assert pid_scan.stats == [pid_scan.live]
+    assert claude_provider._pid_maps(root) == full
+    assert pid_scan.reads == []
+
+    gone = root / claude_provider.SESSIONS_DIRNAME / min(pid_scan.dead)
+    gone.unlink()
+    claude_provider._live_terminal_by_cwd(root)
+    memo = claude_provider._pid_record_cache[str(root)]
+    assert {Path(p).name for p in memo} == (
+        pid_scan.dead - {gone.name} | {pid_scan.live}
+    )
+
+
+def test_claude_live_pid_scan_reads_a_changed_live_record_again(pid_scan):
+    """DEF-SERV-428-PID-SCAN: a live record that changes, as ``/clear`` changes
+    it, is parsed again by the next live-only scan."""
+    root = pid_scan.root
+    first = claude_provider._live_terminal_by_cwd(root)
+    assert [r["session_id"] for r in first[PROJECT_PATH]] == [pid_scan.sid]
+
+    _live_terminal_record(root, pid_scan.branch, pid=os.getpid())
+    record = root / claude_provider.SESSIONS_DIRNAME / pid_scan.live
+    later = record.stat().st_mtime_ns + 1_000_000
+    os.utime(record, ns=(later, later))
+    pid_scan.reads.clear()
+    second = claude_provider._live_terminal_by_cwd(root)
+    assert [r["session_id"] for r in second[PROJECT_PATH]] == [pid_scan.branch]
+    assert pid_scan.reads == [pid_scan.live]

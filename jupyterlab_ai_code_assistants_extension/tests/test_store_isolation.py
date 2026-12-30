@@ -47,7 +47,7 @@ def stores(scratch_stores):
     )
     claude = ClaudeStore()
     claude.provider_id = "claude"
-    kimi = KimiStore(scratch_stores / "kimi")
+    kimi = KimiStore()
     kimi.provider_id = "kimi"
     gemini = GeminiStore()
     gemini.provider_id = "gemini"

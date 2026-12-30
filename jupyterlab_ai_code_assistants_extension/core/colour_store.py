@@ -178,21 +178,17 @@ def set_colour(
     """
     if not session_id:
         return False
-    colours, overrides, stamps = _read(provider_id)
     if colour is None:
-        if colours.pop(session_id, None) is None:
-            return True
-        overrides.discard(session_id)
-        stamps.pop(session_id, None)
+        return drop_colours(provider_id, [session_id])
+    if not is_colour(colour):
+        return False
+    colours, overrides, stamps = _read(provider_id)
+    colours[session_id] = colour.strip().lower()
+    stamps[session_id] = int(time.time() * 1000)
+    if hand_set:
+        overrides.add(session_id)
     else:
-        if not is_colour(colour):
-            return False
-        colours[session_id] = colour.strip().lower()
-        stamps[session_id] = int(time.time() * 1000)
-        if hand_set:
-            overrides.add(session_id)
-        else:
-            overrides.discard(session_id)
+        overrides.discard(session_id)
     return _save(provider_id, colours, overrides, stamps)
 
 
@@ -275,19 +271,13 @@ def release_stale(provider_id: str, stale: dict[str, int | None]) -> bool:
     dropping it would discard the newest choice. Compared entry by entry,
     against the time recorded when it was judged.
     """
-    colours, overrides, stamps = _read(provider_id)
+    colours, _overrides, stamps = _read(provider_id)
     removed = [
         sid
         for sid, judged in stale.items()
         if sid in colours and stamps.get(sid) == judged
     ]
-    if not removed:
-        return True
-    for sid in removed:
-        colours.pop(sid, None)
-        overrides.discard(sid)
-        stamps.pop(sid, None)
-    return _save(provider_id, colours, overrides, stamps)
+    return drop_colours(provider_id, removed)
 
 
 def inherit_colour(

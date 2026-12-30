@@ -1,9 +1,5 @@
 // The Copilot provider - GitHub's `copilot` CLI (npm `@github/copilot`).
 //
-// New here: no standalone extension preceded it, so there is nothing to port
-// and nothing to migrate. Everything that makes this assistant different from
-// the base one is descriptor data, so no core file knows it exists:
-//
 // * `forkStrategy: 'server-copy'` - `/fork` exists only inside the TUI and no
 //   command-line flag forks, so the server copies the session directory under
 //   a fresh id and answers with it
@@ -14,9 +10,6 @@
 //   under an id we chose when nothing matches it, so a new session is
 //   identifiable from its argv on the first poll
 // * one launch mode, `--yolo`, under the CLI's own name
-//
-// No hooks: copilot rows carry no badge, no extra menu item and no derived
-// colour, so the shared panel renders them unchanged.
 
 import { IProviderDescriptor } from '../core/types';
 

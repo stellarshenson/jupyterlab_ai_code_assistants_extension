@@ -16,8 +16,6 @@ const MODES: ILaunchMode[] = [
     title: 'YOLO',
     description: 'Boolean switch.',
     default: false,
-    // Carrying a menu label IS a boolean mode's declaration that it skips
-    // approval - it is what puts a variant in the menu.
     menuLabel: 'YOLO'
   }
 ];
@@ -52,9 +50,8 @@ describe('resolvedLaunchModeEntry', () => {
   // identical launch.
   it('warns on a boolean skip-approval switch and names it', () => {
     const r = resolvedLaunchModeEntry(MODES, { yoloMode: true });
-    expect(r?.mode.id).toEqual('yoloMode');
-    expect(r?.label).toEqual('YOLO');
-    expect(r?.unsafe).toBe(true);
+    expect(r?.id).toEqual('yoloMode');
+    expect(r?.menuLabel).toEqual('YOLO');
   });
 
   it('names nothing for a launch that carries no mode', () => {

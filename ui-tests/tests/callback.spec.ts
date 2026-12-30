@@ -1,9 +1,7 @@
-import * as path from 'path';
-
 import { expect, test } from '@jupyterlab/galata';
 
 import { FakeCodexLogin } from './fake-codex-login';
-import { waitForApplication } from './shared';
+import { shotPath, waitForApplication } from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
 
@@ -28,11 +26,6 @@ const NOT_LOOPBACK =
 
 /** The popup closes by itself 3 s after its result. */
 const CLOSES = { timeout: 10000 };
-
-/** Screenshots land beside the run's other artefacts, in the port-keyed
- * `test-results/<port>` the config already owns and sweeps. */
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
 let login: FakeCodexLogin;
 

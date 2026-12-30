@@ -7,6 +7,7 @@ import {
   fetchStatus,
   openPanelTab,
   panelId,
+  shotPath,
   waitForApplication
 } from './shared';
 
@@ -35,9 +36,6 @@ const REFRESH = '/jupyterlab-ai-code-assistants-extension/refresh';
 const WATCH_TIMEOUT = 30000;
 
 const MARKER = 'install-watch-marker';
-
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
 /**
  * Wait until the page's events socket is registered on the server. The

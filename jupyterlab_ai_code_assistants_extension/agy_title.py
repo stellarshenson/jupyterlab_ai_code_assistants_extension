@@ -39,18 +39,25 @@ STOP_WAIT_S = 0.5
 FALLBACK_LABEL = "Antigravity"
 AGY_COMM = "agy"
 
-# The parse of providers/antigravity.py `_annotation_title`, repeated because
-# importing that module pulls jupyter_core into every agy state change.
-_SESSION_ID_RE = re.compile(
+# Shared with providers/antigravity.py, which imports them from here: importing
+# that module would pull jupyter_core into every agy state change. Conversation
+# ids are uuids; the charset keeps a tampered id off a path join.
+SESSION_ID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 )
 _TITLE_RE = re.compile(r'\btitle\s*:\s*"((?:[^"\\\n]|\\.)*)"')
 _UNESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 
 
+def parse_title(text: str) -> str | None:
+    """The ``title`` field of an annotation file's text, unescaped, or None."""
+    match = _TITLE_RE.search(text)
+    return match and re.sub(r"\\(.)", lambda m: _UNESCAPES.get(m[1], m[1]), match[1])
+
+
 def _annotation_title(conversation_id: object) -> str | None:
     """The ``title`` of ``annotations/<id>.pbtxt``, unescaped, or None."""
-    if not isinstance(conversation_id, str) or not _SESSION_ID_RE.fullmatch(conversation_id):
+    if not isinstance(conversation_id, str) or not SESSION_ID_RE.fullmatch(conversation_id):
         return None
     path = os.path.join(
         os.path.expanduser("~"),
@@ -61,10 +68,9 @@ def _annotation_title(conversation_id: object) -> str | None:
     )
     try:
         with open(path, encoding="utf-8") as file:
-            match = _TITLE_RE.search(file.read())
+            return parse_title(file.read())
     except (OSError, ValueError):
         return None
-    return match and re.sub(r"\\(.)", lambda m: _UNESCAPES.get(m[1], m[1]), match[1])
 
 
 def label(conversation_id: object, conversation_title: object) -> str:

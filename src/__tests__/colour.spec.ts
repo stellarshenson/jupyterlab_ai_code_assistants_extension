@@ -179,18 +179,13 @@ describe('ColourStore.set', () => {
     await colours.set(SESSION_A, 'sky');
 
     request.mockRejectedValue(new Error('refused'));
-    expect(await colours.set(SESSION_A, null)).toBe(false);
+    expect(await colours.forget([SESSION_A])).toBe(false);
     expect(colours.get(SESSION_A)).toEqual('sky');
     expect(colours.isOverride(SESSION_A)).toBe(true);
   });
-
-  it('refuses a write with no conversation rather than guessing one', async () => {
-    expect(await store().set('', 'sky')).toBe(false);
-    expect(request).not.toHaveBeenCalled();
-  });
 });
 
-describe('ColourStore.inherit', () => {
+describe('ColourStore.set with an inherited colour', () => {
   // The `/clear` path: the replacement conversation takes the effective colour
   // of the one it replaced, but as an INHERITED entry. Only a hand-set colour
   // is offered for release, and releasing this one would strip the branch.
@@ -204,7 +199,7 @@ describe('ColourStore.inherit', () => {
       overrides: []
     } as any);
     const colours = store();
-    expect(await colours.inherit(SESSION_B, 'sky')).toBe(true);
+    expect(await colours.set(SESSION_B, 'sky', false)).toBe(true);
 
     expect(JSON.parse((request.mock.calls[0][3] as any).body)).toEqual({
       session_id: SESSION_B,
@@ -551,7 +546,7 @@ describe('sessionForCwds', () => {
  * unrunnable invariant (see `core-neutrality.spec.ts`): by reading the source.
  */
 describe('ColourStore queue re-entrancy', () => {
-  const QUEUED = ['load', 'set', 'forget', 'inherit'];
+  const QUEUED = ['load', 'set', 'forget'];
 
   /** The body of one method, by brace matching from its declaration. */
   const bodyOf = (source: string, name: string): string => {

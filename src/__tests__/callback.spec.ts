@@ -5,15 +5,6 @@
  * is told.
  */
 
-// ESM-only packages that JupyterLab's apputils pulls in and jest cannot parse.
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
 jest.mock('../core/request', () => ({
   requestAPI: jest.fn()
 }));

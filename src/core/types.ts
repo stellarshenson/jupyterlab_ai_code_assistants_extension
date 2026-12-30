@@ -40,9 +40,8 @@ export interface ILaunchMode {
   /** Default value - `false` without exception. */
   default: boolean;
   /** Menu label for the launch variant this mode produces, e.g.
-   * `Skip Permissions`. Carrying one IS the mode's declaration that it skips
-   * approval - it is what puts a variant in the menu. */
-  menuLabel?: string;
+   * `Skip Permissions`. */
+  menuLabel: string;
 }
 
 /** Everything the core needs to know about one assistant. Pure data - no
@@ -147,12 +146,8 @@ export interface IProviderStatus {
   /** The `providers.<id>.enabled` setting as the server last read it. */
   enabled: boolean;
   cli_path: string | null;
-  /**
-   * Binary present. NOT the enabled half - the server sends `cli_path is not
-   * None` alone (`core/routes.py`), and `src/index.ts` ANDs `enabled` in
-   * separately when it decides whether to dock a panel. The comment used to
-   * claim both, which is a maintainer's licence to drop the second test.
-   */
+  /** Binary present. NOT the enabled half: `src/index.ts` ANDs `enabled` in
+   * separately. */
   available: boolean;
 }
 

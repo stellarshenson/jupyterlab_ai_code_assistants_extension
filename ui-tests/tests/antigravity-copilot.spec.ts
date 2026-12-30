@@ -4,9 +4,12 @@ import * as path from 'path';
 import { expect, test } from '@jupyterlab/galata';
 
 import {
+  currentTerminalName,
   fetchStatus,
   openPanelTab,
   panelId,
+  resetToLauncher,
+  shotPath,
   shutdownTerminals,
   waitForApplication
 } from './shared';
@@ -75,9 +78,6 @@ const GEMINI_SVG = /`(<svg[\s\S]*?<\/svg>)`/.exec(
 const SCRATCH = String(process.env.JLAB_TEST_SCRATCH);
 const CLI_LOG = path.join(SCRATCH, 'native-cli.jsonl');
 
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
 /** Every argv one fake binary has recorded, oldest first. */
 function cliCalls(binary: string): string[][] {
   if (!fs.existsSync(CLI_LOG)) {
@@ -90,17 +90,6 @@ function cliCalls(binary: string): string[][] {
     .map(line => JSON.parse(line))
     .filter(entry => entry.assistant === binary && Array.isArray(entry.args))
     .map(entry => entry.args);
-}
-
-/** The terminal name of the current main-area widget, or null. */
-async function currentTerminalName(page: any): Promise<string | null> {
-  return page.evaluate(() => {
-    const widget: any = (window as any).jupyterapp.shell.currentWidget;
-    if (!widget || !widget.node.querySelector('.jp-Terminal')) {
-      return null;
-    }
-    return widget.content?.session?.name ?? null;
-  });
 }
 
 /** Ask the extension's own probe what one terminal is running: xterm paints
@@ -149,17 +138,6 @@ async function terminalTab(page: any): Promise<any> {
     () => (window as any).jupyterapp.shell.currentWidget.id
   );
   return page.locator(`.lm-TabBar-tab[data-id="${id}"]`);
-}
-
-/** Empty the main area; JupyterLab opens its own Launcher in its place. */
-async function resetToLauncher(page: any): Promise<void> {
-  await page.evaluate(() => {
-    const app = (window as any).jupyterapp;
-    for (const widget of Array.from(app.shell.widgets('main')) as any[]) {
-      widget.dispose();
-    }
-  });
-  await page.locator('.jp-Launcher').waitFor({ state: 'visible' });
 }
 
 /**

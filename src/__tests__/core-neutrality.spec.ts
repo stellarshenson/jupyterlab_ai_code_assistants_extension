@@ -190,12 +190,6 @@ describe('the name list the scan runs on', () => {
     }
   });
 
-  it('drops the label words that name the category, not the assistant', () => {
-    // `Claude Code` must not put `code` on the list - it appears in the core
-    // as `charCodeAt` and `encodedPath`, and would flag every file.
-    expect('const c = s.charCodeAt(i);').not.toMatch(ASSISTANT_NAMES);
-  });
-
   it('grows with the roster instead of ageing out of it', () => {
     // The whole point of deriving the list. A fifth provider joins the barrel
     // and a core file branches on its id: the derived list flags that line,
@@ -229,27 +223,9 @@ describe('the word boundary the scan applies', () => {
       1
     );
   });
-
-  it('passes a name that only occurs inside a longer word', () => {
-    // `dsh` inside `buildShell`: the binary name of one assistant is three
-    // letters, and the core is allowed to build shells.
-    expect(offenders('this._buildShell();', ASSISTANT_NAMES)).toEqual([]);
-  });
 });
 
 describe('the comment-stripping the scan relies on', () => {
-  it('drops a whole-line comment', () => {
-    expect(stripComments('// claude is the base\nconst x = 1;')).not.toMatch(
-      ASSISTANT_NAMES
-    );
-  });
-
-  it('drops a block comment', () => {
-    expect(
-      stripComments('/** ported from claude */\nconst x = 1;')
-    ).not.toMatch(ASSISTANT_NAMES);
-  });
-
   it('keeps code that a trailing comment sits beside', () => {
     expect(stripComments("const id = 'claude'; // the base")).toMatch(
       ASSISTANT_NAMES

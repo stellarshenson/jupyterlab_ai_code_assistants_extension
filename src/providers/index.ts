@@ -5,8 +5,8 @@
 // way, and nothing outside this directory names an assistant.
 //
 // A provider module exports a `descriptor` (pure data - the settings-schema
-// generator reads it under plain Node) and optionally `hooks` (the DOM and
-// JupyterLab-aware parts). Keep module-scope side effects out of both, so the
+// generator reads it under plain Node) and optionally `hooks` (`resumeLabel`
+// and `tooltipLines`). Keep module-scope side effects out of both, so the
 // generator can import this barrel without a browser.
 
 import { IProviderModule } from '../core/types';
@@ -28,5 +28,3 @@ export const PROVIDERS: IProviderModule[] = [
   copilot,
   antigravity
 ];
-
-export default PROVIDERS;

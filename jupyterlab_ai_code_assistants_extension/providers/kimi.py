@@ -40,12 +40,14 @@ from ..core.store import (
     cmdline_args,
     dispose_path,
     flag_value,
+    fork_name,
     is_safe_segment,
     iso_ms,
     load_json,
     mtime_ms,
     now_iso_z,
     process_comm,
+    replace_keeping_mtime,
     write_json_atomic,
 )
 
@@ -266,8 +268,6 @@ _KIMI_COMMS = frozenset({"kimi", "kimi-code"})
 class KimiStore(SessionStore):
     """One workspace registry, one directory per conversation."""
 
-    comm_name = "kimi-code"
-
     def owns_pid(self, pid: int) -> bool:
         """Whether the process at ``pid`` is kimi, at any point in its startup.
 
@@ -279,14 +279,11 @@ class KimiStore(SessionStore):
         """
         return process_comm(pid) in _KIMI_COMMS
 
-    def __init__(self, root: Path | None = None) -> None:
-        self._root = root
-
     @property
     def root(self) -> Path:
         """Resolved at call time, not construction: the store is instantiated at
         import and the scratch-directory override is set per test run."""
-        return self._root if self._root is not None else kimi_home()
+        return kimi_home()
 
     # -- paths -----------------------------------------------------------
 
@@ -374,13 +371,8 @@ class KimiStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per registered workspace, newest first.
-
-        ``root_dir`` is ignored: Kimi's registry is the authority on which
-        projects exist, and a workspace outside the served root is still a
-        conversation the user may want to resume.
-        """
+    def list_sessions(self) -> list[dict]:
+        """One row per registered workspace, newest first."""
         root = self.root
         workspaces = load_workspaces(root)
         if not workspaces:
@@ -465,13 +457,6 @@ class KimiStore(SessionStore):
             "branches": branches,
         }
 
-    def resolve_current(self, encoded_path: str) -> str | None:
-        wd_dir = self._wd_dir(encoded_path)
-        if wd_dir is None:
-            return None
-        current = self._pick_current(self._pin(encoded_path), self._session_dirs(wd_dir))
-        return current[0].name if current else None
-
     def switch(self, encoded_path: str, session_id: str) -> dict | None:
         """Validate ``session_id`` and stamp its ``state.json`` mtime.
 
@@ -545,19 +530,14 @@ class KimiStore(SessionStore):
             return None
         current = self._pick_current(self._pin(encoded_path), self._session_dirs(wd_dir))
         keep = current[0].name if current else None
-        removed: list[str] = []
-        for sid in session_ids:
-            if sid == keep:
-                continue
-            session_dir = wd_dir / sid
-            if not session_dir.is_dir():
-                continue
-            try:
-                dispose_path(session_dir, to_trash)
-            except OSError as err:
-                _log.warning("kimi could not dispose of %s: %s", sid, err)
-                continue
-            removed.append(sid)
+        removed = self.dispose_each(
+            {
+                sid: wd_dir / sid
+                for sid in session_ids
+                if sid != keep and (wd_dir / sid).is_dir()
+            },
+            to_trash,
+        )
         self._prune_index(removed)
         return removed
 
@@ -578,8 +558,6 @@ class KimiStore(SessionStore):
         """
         if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
             return None
-        if name is not None and not isinstance(name, str):
-            return None
         wd_dir = self._wd_dir(encoded_path)
         if wd_dir is None:
             return None
@@ -599,11 +577,7 @@ class KimiStore(SessionStore):
                 if isinstance(old_title, str) and old_title.strip()
                 else session_id
             )
-            new_state["title"] = (
-                name.strip()
-                if isinstance(name, str) and name.strip()
-                else f"Fork of {old_title}"
-            )
+            new_state["title"] = fork_name(name, old_title)
             new_state["isCustomTitle"] = True
             now = now_iso_z()
             new_state["createdAt"] = now
@@ -684,16 +658,10 @@ class KimiStore(SessionStore):
             if isinstance(sid, str) and sid in ids:
                 continue
             kept.append(line)
-        tmp = index_path.with_suffix(index_path.suffix + ".tmp")
         try:
-            with tmp.open("w", encoding="utf-8") as fh:
-                fh.writelines(kept)
-            os.replace(tmp, index_path)
+            self._write_index(kept)
         except OSError:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+            pass
 
     def rename(self, encoded_path: str, session_id: str, name: str) -> str | None:
         """Write ``title`` into the conversation's ``state.json``, custom-flagged.
@@ -727,27 +695,13 @@ class KimiStore(SessionStore):
         new_state = dict(state)
         new_state["title"] = name
         new_state["isCustomTitle"] = True
-        state_file = session_dir / STATE_FILENAME
         try:
-            before = state_file.stat()
+            replace_keeping_mtime(
+                session_dir / STATE_FILENAME,
+                (json.dumps(new_state, indent=2) + "\n").encode("utf-8"),
+            )
         except OSError as err:
             _log.warning("kimi could not rename %s: %s", session_id, err)
-            return None
-        tmp = session_dir / f"{STATE_FILENAME}.rename"
-        try:
-            with tmp.open("w", encoding="utf-8") as fh:
-                json.dump(new_state, fh, indent=2)
-                fh.write("\n")
-            # On the temporary file, before it becomes the conversation: a
-            # failed utime leaves the original exactly as it was.
-            os.utime(tmp, (before.st_atime, before.st_mtime))
-            os.replace(tmp, state_file)
-        except OSError as err:
-            _log.warning("kimi could not rename %s: %s", session_id, err)
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
             return None
         return name
 
@@ -834,9 +788,13 @@ class KimiStore(SessionStore):
         """Replace ``session_index.jsonl`` through a neighbouring temporary file."""
         index_path = self.root / INDEX_FILENAME
         tmp = index_path.with_suffix(index_path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            fh.writelines(lines)
-        os.replace(tmp, index_path)
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.writelines(lines)
+            os.replace(tmp, index_path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def _register_workspace(self, key: str, root_path: str) -> None:
         """Make ``key`` a live workspace of ``root_path`` in ``workspaces.json``,

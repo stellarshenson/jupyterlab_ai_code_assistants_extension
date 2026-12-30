@@ -106,36 +106,10 @@ os.environ["JUPYTERLAB_GALATA_ROOT_DIR"] = str(_root)
 # installed and a launch spawns a pty that stays open until the server stops.
 # A stub that ended on its own after 120 s closed an earlier test's terminal
 # between a later test's two terminal counts (DEF-GUARD-281).
-# ``agents`` is answered because the Claude provider probes it on every
-# listing; left to the sleeping branch it would stall each poll for the
-# subprocess timeout. ``stop`` succeeds only on a terminal and only for the
-# roster's agent, as Claude's own does: without a TTY the CLI never sees the
-# subcommand (DEF-PROV-272).
-#
-# The roster carries one live background agent. ``pid`` is this server's own
-# process: the provider trusts an entry only while it can verify the worker
-# alive, so a made-up pid would be filtered out and the answer would be empty
-# again.
 _STUB = """#!/bin/sh
-case "$1" in
-  agents) echo '%s'; exit 0 ;;
-  stop) [ -t 0 ] && [ -t 1 ] && [ "$2" = %s ] && exit 0; exit 3 ;;
-esac
 echo "stub $0 running"
 sleep infinity
-""" % (
-    json.dumps(
-        [
-            {
-                "id": _BG_AGENT_ID,
-                "kind": "background",
-                "pid": os.getpid(),
-                "sessionId": _BG_SESSION_ID,
-            }
-        ]
-    ),
-    _BG_AGENT_ID,
-)
+"""
 for _name in STUBBED:
     _path = _stub_bin / _name
     if _name in ("claude", "codex", "copilot", "agy"):
@@ -146,6 +120,10 @@ for _name in STUBBED:
     else:
         _path.write_text(_STUB, encoding="utf-8")
     _path.chmod(_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+# The roster carries one live background agent. ``pid`` is this server's own
+# process: the provider trusts an entry only while it can verify the worker
+# alive, so a made-up pid would be filtered out and the answer would be empty
+# again.
 os.environ["JLAB_TEST_AGENT_ROSTER"] = json.dumps([
     {"id": _BG_AGENT_ID, "kind": "background", "pid": os.getpid(), "sessionId": _BG_SESSION_ID}
 ])
@@ -157,54 +135,65 @@ os.environ["PATH"] = os.pathsep.join(
     [str(_stub_bin), str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]
 )
 
-# Seed one Claude project ("branchy") holding three parallel conversations, so
-# the row, the branch submenus and the manage-sessions popup all have
-# something real to act on. The cwd is a real directory under the served root
-# so the launch route accepts it, and the project directory name is the
-# provider's own encoding of that path so resolution matches.
 from jupyterlab_ai_code_assistants_extension.providers.claude import (  # noqa: E402
     _encode_path,
 )
 
-_project_cwd = _root / "branchy"
-_project_cwd.mkdir(parents=True, exist_ok=True)
-_pdir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_project_cwd))
-_pdir.mkdir(parents=True, exist_ok=True)
 _now = time.time()
-for _i in range(3):
-    _jsonl = _pdir / f"branch-{_i}.jsonl"
-    _records = [
-        {"cwd": str(_project_cwd)},
+
+
+def _seed_claude(project, stem, age_s, *extra):
+    """Seed one Claude conversation, last active ``age_s`` seconds ago, and
+    return its project directory in the store.
+
+    The cwd is a real directory under the served root so the launch route
+    accepts it, and the project directory name is the provider's own encoding
+    of that path so resolution matches.
+    """
+    cwd = _root / project
+    cwd.mkdir(exist_ok=True)
+    directory = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(cwd))
+    directory.mkdir(parents=True, exist_ok=True)
+    transcript = directory / f"{stem}.jsonl"
+    records = (
+        {"cwd": str(cwd)},
         # A conversation holds a message. Without one the file is the
         # metadata-only shape a fork or bridge session leaves behind, and the
         # store neither lists it as a branch nor counts it (DEF-PANE-320).
         {"type": "user", "message": {"role": "user", "content": "seed"}},
-    ]
-    if _i == 2:
-        # The newest conversation carries an assistant-chosen colour (`/color`),
-        # so a test comparing a hand-set colour against "what the assistant
-        # chose" measures against a real tint rather than against nothing.
-        _records.append({"type": "agent-color", "agentColor": "blue"})
-    _jsonl.write_text(
-        "".join(json.dumps(r) + "\n" for r in _records), encoding="utf-8"
+        *extra,
     )
-    # Ascending mtimes; the newest is the project's current conversation, and
-    # all three are recent so this project sorts to the top of the list.
-    os.utime(_jsonl, (_now - 30 + _i, _now - 30 + _i))
+    transcript.write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
+    os.utime(transcript, (_now - age_s, _now - age_s))
+    return directory
+
+
+# One Claude project ("branchy") holding three parallel conversations, so the
+# row, the branch submenus and the manage-sessions popup all have something
+# real to act on. Ascending mtimes; the newest is the project's current
+# conversation, and all three are recent so this project sorts to the top of
+# the list.
+_seed_claude("branchy", "branch-0", 30)
+_seed_claude("branchy", "branch-1", 29)
+# The newest conversation carries an assistant-chosen colour (`/color`), so a
+# test comparing a hand-set colour against "what the assistant chose" measures
+# against a real tint rather than against nothing.
+_pdir = _seed_claude("branchy", "branch-2", 28, {"type": "agent-color", "agentColor": "blue"})
 
 # A remote-control record for the branchy project, so one row draws the live
 # status dot. The panel draws it only for a session Claude reports as
 # remote-controlled, which the provider reads as a live pid plus a non-null
 # bridge id on a record inside its one-hour freshness window - a launched stub
-# can never satisfy it, because the stub is a shell script and its pid file is
-# Claude's to write, not ours. The server's own pid is the one pid guaranteed
-# alive for the length of the run.
+# can never satisfy it, because the pid file it writes carries no bridge id. The
+# server's own pid is the one pid guaranteed alive for the length of the run.
 _sessions_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "sessions"
 _sessions_dir.mkdir(parents=True, exist_ok=True)
 (_sessions_dir / "remote-controlled.json").write_text(
     json.dumps(
         {
-            "cwd": str(_project_cwd),
+            "cwd": str(_root / "branchy"),
             "pid": os.getpid(),
             "updatedAt": int(_now * 1000),
             "bridgeSessionId": "galata-bridge",
@@ -223,25 +212,11 @@ _sessions_dir.mkdir(parents=True, exist_ok=True)
 # first, and two existing specs resolve their subject as "the first listed
 # conversation" rather than by name; a newer second project would silently
 # move them onto this row.
-_wide_cwd = _root / "a-deliberately-very-long-project-name-that-overflows-the-sidebar"
-_wide_cwd.mkdir(parents=True, exist_ok=True)
-_wdir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_wide_cwd))
-_wdir.mkdir(parents=True, exist_ok=True)
+_WIDE = "a-deliberately-very-long-project-name-that-overflows-the-sidebar"
 # Newest last, so the bg-owned conversation is the project's current one and
 # the chip lands on the row rather than only in the branch submenus.
-for _i, _wide_id in enumerate(("wide-0", _BG_SESSION_ID)):
-    _jsonl = _wdir / f"{_wide_id}.jsonl"
-    _jsonl.write_text(
-        "".join(
-            json.dumps(record) + "\n"
-            for record in (
-                {"cwd": str(_wide_cwd)},
-                {"type": "user", "message": {"role": "user", "content": "seed"}},
-            )
-        ),
-        encoding="utf-8",
-    )
-    os.utime(_jsonl, (_now - 600 + _i, _now - 600 + _i))
+_seed_claude(_WIDE, "wide-0", 600)
+_seed_claude(_WIDE, _BG_SESSION_ID, 599)
 
 # A third Claude project, owned by the rename spec alone. Renaming mutates the
 # store for the rest of the run - the suite runs one worker against one server
@@ -250,71 +225,41 @@ for _i, _wide_id in enumerate(("wide-0", _BG_SESSION_ID)):
 #
 # Oldest mtimes of the three, for the reason the wide project has them: two
 # specs resolve their subject as "the first listed conversation".
-_rename_cwd = _root / "renamable"
-_rename_cwd.mkdir(parents=True, exist_ok=True)
-_rdir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_rename_cwd))
-_rdir.mkdir(parents=True, exist_ok=True)
-_jsonl = _rdir / "rename-0.jsonl"
-_jsonl.write_text(
-    "".join(
-        json.dumps(record) + "\n"
-        for record in (
-            {"cwd": str(_rename_cwd)},
-            {"type": "user", "message": {"role": "user", "content": "seed"}},
-        )
-    ),
-    encoding="utf-8",
-)
-os.utime(_jsonl, (_now - 900, _now - 900))
+_seed_claude("renamable", "rename-0", 900)
 
 # Native branch tests own their projects and cannot rename another spec's row.
 for _project, _title in (("native-branch", "Native branch"), ("manual-branch", "Manual branch")):
-    _cwd = _root / _project
-    _cwd.mkdir()
-    _directory = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_cwd))
-    _directory.mkdir(parents=True)
     for _index, _suffix in enumerate(("_1", "_3", "")):
-        _file = _directory / f"{_project}-{_index}.jsonl"
-        _file.write_text("".join(json.dumps(record) + "\n" for record in (
-            {"cwd": str(_cwd)},
-            {"type": "user", "message": {"role": "user", "content": "seed"}},
+        _seed_claude(
+            _project,
+            f"{_project}-{_index}",
+            1200 - _index,
             {"type": "custom-title", "customTitle": _title + _suffix},
             {"type": "agent-color", "agentColor": "blue"},
-        )))
-        os.utime(_file, (_now - 1200 + _index, _now - 1200 + _index))
+        )
 
 # A Claude project owned by `branch-current.spec.ts` alone: one named
 # conversation the spec opens in a terminal and then branches
 # (DEF-PANE-402-BRANCH-CURRENT). Its mtime sits between the `cli-sync` and the
 # session-delete projects, below every row a "first listed" locator reads.
-_current_cwd = _root / "branch-current"
-_current_cwd.mkdir()
-_current_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_current_cwd))
-_current_dir.mkdir(parents=True)
-_current_file = _current_dir / "branch-current-0.jsonl"
-_current_file.write_text("".join(json.dumps(record) + "\n" for record in (
-    {"cwd": str(_current_cwd)},
-    {"type": "user", "message": {"role": "user", "content": "seed"}},
+_seed_claude(
+    "branch-current",
+    "branch-current-0",
+    2350,
     {"type": "custom-title", "customTitle": "Branch current"},
-)))
-os.utime(_current_file, (_now - 2350, _now - 2350))
+)
 
 # A Claude project owned by `click-spinner.spec.ts` alone: one conversation,
 # second newest so it stays alongside `branchy` at the top of the list, and
 # touched by no other spec, so that spec can hold the branch and probe routes
 # open without disturbing another spec's row history.
-_spinner_cwd = _root / "spinner-fixture"
-_spinner_cwd.mkdir()
-_spinner_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_spinner_cwd))
-_spinner_dir.mkdir(parents=True)
-_spinner_file = _spinner_dir / "spinner-fixture.jsonl"
-_spinner_file.write_text("".join(json.dumps(record) + "\n" for record in (
-    {"cwd": str(_spinner_cwd)},
-    {"type": "user", "message": {"role": "user", "content": "seed"}},
+_seed_claude(
+    "spinner-fixture",
+    "spinner-fixture",
+    300,
     {"type": "custom-title", "customTitle": "Spinner fixture"},
     {"type": "agent-color", "agentColor": "blue"},
-)))
-os.utime(_spinner_file, (_now - 300, _now - 300))
+)
 
 # A Claude project owned by `colour-newest-wins.spec.ts` alone: it stores a pick
 # against this conversation and appends a `/color` run to this transcript, then
@@ -322,17 +267,9 @@ os.utime(_spinner_file, (_now - 300, _now - 300))
 # `/color` run in its tail, so a pick made on it stands until the spec runs
 # `/color` after it. Old mtime, for the reason the wide and rename projects have
 # them: two specs resolve their subject as "the first listed conversation".
-_newest_cwd = _root / "colour-newest"
-_newest_cwd.mkdir()
-_newest_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_newest_cwd))
-_newest_dir.mkdir(parents=True)
-_jsonl = _newest_dir / "colour-newest-0.jsonl"
-_jsonl.write_text("".join(json.dumps(record) + "\n" for record in (
-    {"cwd": str(_newest_cwd)},
-    {"type": "user", "message": {"role": "user", "content": "seed"}},
-    {"type": "agent-color", "agentColor": "orange"},
-)), encoding="utf-8")
-os.utime(_jsonl, (_now - 1800, _now - 1800))
+_seed_claude(
+    "colour-newest", "colour-newest-0", 1800, {"type": "agent-color", "agentColor": "orange"}
+)
 
 # A project holding a COPY of `branchy`'s current conversation under the same
 # session id: the shape Claude leaves when a transcript is resumed from another
@@ -362,49 +299,17 @@ os.utime(_rehomed_file, (_now - 240, _now - 240))
 # them. One exercises the desktop trash; the other runs with the trash blocked
 # to exercise the permanent fallback.
 for _project in ("trash-fixture", "fallback-fixture"):
-    _cwd = _root / _project
-    _cwd.mkdir()
-    _directory = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(
-        str(_cwd)
-    )
-    _directory.mkdir()
+    # Ascending mtimes: index 1 is the current conversation, index 0 the
+    # deletable branch.
     for _index in range(2):
-        _file = _directory / f"{_project}-{_index}.jsonl"
-        _file.write_text(
-            "".join(
-                json.dumps(record) + "\n"
-                for record in (
-                    {"cwd": str(_cwd)},
-                    {"type": "user", "message": {"role": "user", "content": "seed"}},
-                )
-            ),
-            encoding="utf-8",
-        )
-        # Ascending mtimes: index 1 is the current conversation, index 0 the
-        # deletable branch.
-        os.utime(_file, (_now - 2400 + _index, _now - 2400 + _index))
+        _seed_claude(_project, f"{_project}-{_index}", 2400 - _index)
 
 # A Claude project owned by `session-cli.spec.ts` alone: the command line
 # renames its one conversation while the panel is open. Its mtime sits between
 # the Clean Up projects and the session-delete projects, below every row a
 # "first listed" locator reads; a Claude rename puts the mtime back, so the row
 # does not move.
-_cli_cwd = _root / "cli-sync"
-_cli_cwd.mkdir()
-_cli_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(str(_cli_cwd))
-_cli_dir.mkdir()
-_cli_file = _cli_dir / "cli-sync-0.jsonl"
-_cli_file.write_text(
-    "".join(
-        json.dumps(record) + "\n"
-        for record in (
-            {"cwd": str(_cli_cwd)},
-            {"type": "user", "message": {"role": "user", "content": "seed"}},
-        )
-    ),
-    encoding="utf-8",
-)
-os.utime(_cli_file, (_now - 2300, _now - 2300))
+_seed_claude("cli-sync", "cli-sync-0", 2300)
 
 # Two Claude projects owned by `cleanup-confirmation.spec.ts` alone. One pins
 # an older conversation as current while a newer transcript sits beside it, so
@@ -414,32 +319,13 @@ os.utime(_cli_file, (_now - 2300, _now - 2300))
 # extra only, so the same confirmation must not warn. Their mtimes sit between
 # the two older fixture families, below every row a "first listed" locator
 # reads and above the session-delete projects their comment calls oldest.
-_cleanup_projects = (
-    ("cleanup-newer", "keep-old", {"extra-new": -1900}),
-    ("cleanup-older", "keep-0", {"extra-old": -2100}),
-)
 _cleanup_pins = {}
-for _project, _kept, _extras in _cleanup_projects:
-    _cwd = _root / _project
-    _cwd.mkdir()
-    _directory = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / _encode_path(
-        str(_cwd)
-    )
-    _directory.mkdir()
-    for _stem, _age in ((_kept, -2000), *_extras.items()):
-        _file = _directory / f"{_stem}.jsonl"
-        _file.write_text(
-            "".join(
-                json.dumps(record) + "\n"
-                for record in (
-                    {"cwd": str(_cwd)},
-                    {"type": "user", "message": {"role": "user", "content": "seed"}},
-                )
-            ),
-            encoding="utf-8",
-        )
-        os.utime(_file, (_now + _age, _now + _age))
-    _cleanup_pins[_encode_path(str(_cwd))] = _kept
+for _project, _kept, _extra, _extra_age in (
+    ("cleanup-newer", "keep-old", "extra-new", 1900),
+    ("cleanup-older", "keep-0", "extra-old", 2100),
+):
+    _seed_claude(_project, _extra, _extra_age)
+    _cleanup_pins[_seed_claude(_project, _kept, 2000).name] = _kept
 _cleanup_state = Path(os.environ["JUPYTERLAB_AI_CODE_ASSISTANTS_STATE_DIR"])
 _cleanup_state.mkdir(parents=True, exist_ok=True)
 (_cleanup_state / "claude.json").write_text(

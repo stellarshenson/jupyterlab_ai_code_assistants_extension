@@ -48,7 +48,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import sqlite3
 import uuid
@@ -57,6 +56,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from ..agy_title import SESSION_ID_RE, parse_title
 from ..core import state
 from ..core.registry import Capabilities, ProviderDescriptor
 from ..core.store import (
@@ -65,6 +65,7 @@ from ..core.store import (
     cmdline_args,
     dispose_path,
     flag_value,
+    fork_name,
     iso_ms,
     load_json,
     mtime_ms,
@@ -94,12 +95,6 @@ SUMMARIES_QUERY = (
     " last_modified_time FROM conversation_summaries"
 )
 
-# Conversation ids are uuids; the charset keeps a tampered id off a path join.
-SESSION_ID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
-_TITLE_RE = re.compile(r'\btitle\s*:\s*"((?:[^"\\\n]|\\.)*)"')
-_UNESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 # Bound on a label, a row title rather than a document.
 FIRST_PROMPT_CHARS = 200
 
@@ -176,13 +171,9 @@ def _annotation_title(root: Path, session_id: str) -> str | None:
     """The ``title`` field of ``annotations/<id>.pbtxt``, unescaped, or None."""
     path = root / ANNOTATIONS_DIRNAME / f"{session_id}{ANNOTATION_SUFFIX}"
     try:
-        text = path.read_text(encoding="utf-8")
+        return parse_title(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    match = _TITLE_RE.search(text)
-    if match is None:
-        return None
-    return re.sub(r"\\(.)", lambda m: _UNESCAPES.get(m[1], m[1]), match[1])
 
 
 def _label(root: Path, session_id: str, title: Any, preview: Any) -> str | None:
@@ -338,9 +329,8 @@ class AntigravityStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per project directory, newest first. ``root_dir`` is ignored,
-        as every store here does: a project outside it is still resumable."""
+    def list_sessions(self) -> list[dict]:
+        """One row per project directory, newest first."""
         by_project: dict[str, dict[str, dict]] = {}
         for sid, conv in self._index().items():
             by_project.setdefault(conv["project"], {})[sid] = conv
@@ -380,11 +370,6 @@ class AntigravityStore(SessionStore):
         ]
         branches.sort(key=lambda branch: branch["file_mtime"], reverse=True)
         return {"current": current, "total": len(convs), "branches": branches}
-
-    def resolve_current(self, encoded_path: str) -> str | None:
-        return self._current(
-            state.read_pin(self.provider_id, encoded_path), self._project(encoded_path)
-        )
 
     def switch(self, encoded_path: str, session_id: str) -> dict | None:
         """Validate ``session_id``. The route's pin decides ``current``; the
@@ -442,8 +427,6 @@ class AntigravityStore(SessionStore):
         """
         if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
             return None
-        if name is not None and not isinstance(name, str):
-            return None
         index = self._index()
         conv = index.get(session_id)
         if conv is None or conv["project"] != encoded_path:
@@ -466,9 +449,7 @@ class AntigravityStore(SessionStore):
             _log.warning("antigravity could not branch %s: %s", session_id, err)
             self._dispose(new_id, to_trash=False)
             return None
-        title = name.strip() if isinstance(name, str) and name.strip() else (
-            f"Fork of {conv['label'] or self.short_id(session_id)}"
-        )
+        title = fork_name(name, conv["label"] or self.short_id(session_id))
         _write_title(root, new_id, title)
         return new_id
 

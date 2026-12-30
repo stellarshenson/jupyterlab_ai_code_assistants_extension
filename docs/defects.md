@@ -294,6 +294,15 @@ Session core shared by every provider - pins, deletion, colour bookkeeping, term
   - log: 2026-12-22T18:23:29Z @kj run 9 gates green: lint 0 warnings, Jest 502, pytest 612, Galata 126 of 126, make install BUMP=none and reload done at 1.3.55 (unmark-gates.json)
   - log: 2026-12-22T23:50:46Z @kj review round 5 (wf_9ed2e074-52d) STOP, 0 changes, 0 reverts; owner ruling 2026-12-23: accept the 5 s deadline edges (stalled loop 1x1 start, fd reuse after a raising close), no redesign of the attach; confirming round next
   - log: 2026-12-23T11:45:43Z @kj closed
+- [x] `DEF-SERV-428-PID-SCAN` **Branch listing checks every Claude session record** - MAJOR; GET providers/claude/branches takes 0.27 to 4.17 s on a loaded machine; cause: _live_terminal_by_cwd stats all 26,413 sessions/<pid>.json per call while 31 of those processes run; fix: read only records whose pid is alive; jupyterlab_ai_code_assistants_extension/providers/claude.py
+  - evidence: test_provider_stores.py, 3 tests DEF-SERV-428-PID-SCAN; about 38,670 generated comparisons with the full scan, 0 differences; median list_branches 0.379 s to 0.131 s; pytest 647 of 647; adversarial review SHIP, run wf_9b9c5ff5-f9c
+  - repro: time ClaudeStore().list_branches(path, True) with 26,413 files in ~/.claude/sessions
+  - test-tags: UNIT
+  - root-cause: 2026-12-29T22:12:22Z @kj Claude never prunes sessions/<pid>.json; the scan stats each file to validate its cached record, though the file name already gives the pid and a dead pid is dropped afterwards
+  - log: 2026-12-29T22:12:22Z @kj added
+  - log: 2026-12-29T22:13:38Z @kj fix started: run wf_87c08074-0e2, script tmp/workflows/branch-switcher/fix.js, run the script again to resume
+  - log: 2026-12-29T23:55:24Z @kj fix accepted by its verifier; median listing 0.38 s to 0.13 s; full suites pending in run wf_491e8591-11d
+  - log: 2026-12-30T03:48:28Z @kj closed
 
 ## Providers `PROV`
 
@@ -2241,6 +2250,23 @@ Panel rendering, menus, popups, keyboard access and settings copy
   - log: 2026-12-27T17:54:49Z @kj screenshot paste-20261227-185140.png shows Clean Up outcome: Removed 0 parallel sessions, one conversation kept because a live terminal runs it: 4bdb13a4; that is ACC-SESS-57/ACC-SESS-270-LIVE-WARN by design; pid 3004743 claude --resume 4bdb13a4 in a lab terminal (pts/5, parent 447) holds it
   - log: 2026-12-27T17:55:04Z @kj screenshot paste-20261227-185322.png shows the rizz-assistant row context menu without Switch and Manage Sessions, with Branch Session, Clean Up Parallel Sessions (1) and Remove from Claude Code present
   - log: 2026-12-27T21:34:42Z @kj closed: fixed: list_branches reads the cached pid maps and the shared roster snapshot without spawning; the menu opens inside its 800 ms budget; same cache as DEF-PANE-424
+  - log: 2026-12-29T22:08:17Z @kj regressed as DEF-PANE-425-BRANCH-SLOW-1
+- [x] `DEF-PANE-425-BRANCH-SLOW-1` **Switch session submenu sometimes missing on a row that has branches** - CRITICAL; Claude row menu sometimes opens without Switch and Manage Sessions while its badge shows 2 and Clean Up Parallel Sessions (1) is offered; after a long hover the submenu is there; cause under investigation; src/core/panel.ts _openContextMenu
+  - evidence: panel.spec.ts, 12 cases with this id; answer held in Chromium: both submenus at once, filled 337 to 383 ms after the answer; Jest 539 of 539, pytest 647 of 647, manage-sessions-mode and claude-regression 10 of 10; adversarial review round 2 SHIP, run wf_9b9c5ff5-f9c; installed in the live lab
+  - related: DEF-SERV-428-PID-SCAN
+  - related: ACC-SESS-278-SWITCHER-ALWAYS
+  - root-cause: 2026-12-29T22:12:18Z @kj _openContextMenu waits at most 800 ms for the branches request and opens the menu without both branch submenus when it is later or fails; list_branches measured 0.27 to 4.17 s over 12 calls on 2026-12-29, load average 241
+  - attachment: ../../../../../../../tmp/paste-files/paste-20261229-230651.png sha256:b3b6d4edb2582e70 edited:2026-12-29T22:06:51Z
+  - test-tags: UNIT, FUNCTIONAL
+  - repro: right-click a Claude row with a branch badge soon after moving to it; Switch and Manage Sessions is missing on some opens
+  - log: 2026-12-29T22:08:17Z @kj regression of DEF-PANE-425-BRANCH-SLOW: seen again on 1.3.59 by the owner, row flockware-aws-prototype
+  - log: 2026-12-29T22:08:19Z @kj edited title "Switch session submenu missing while the Claude branch listing is slow" -> "Switch session submenu sometimes missing on a row that has branches"; text "Switch session submenu sometimes missing on right-clicking rizz-assistant; likely cause: GET providers/claude/branches scans 26,410 sessions/*.json per call in the server's old Python, missing the menu's 800 ms budget; Clean Up's Removed 0 with a kept live conversation is by design" -> "Claude row menu sometimes opens without Switch and Manage Sessions while its badge shows 2 and Clean Up Parallel Sessions (1) is offered; after a long hover the submenu is there; cause under investigation; src/core/panel.ts _openContextMenu"; severity "MEDIUM" -> "CRITICAL"; repro added "right-click a Claude row with a branch badge soon after moving to it; Switch and Manage Sessions is missing on some opens"; test-tags added "UNIT, FUNCTIONAL"
+  - log: 2026-12-29T22:08:20Z @kj attached ../../../../../../../tmp/paste-files/paste-20261229-230651.png sha256:b3b6d4edb2582e70
+  - log: 2026-12-29T22:08:21Z @kj Star Colonel 2026-12-29: "appears to be some race condition; sometimes chat that has branches doesnt show switcher; but when I hover over it long ago and launch context menu - it is there; critical defect"
+  - log: 2026-12-29T22:13:37Z @kj fix started: run wf_87c08074-0e2, script tmp/workflows/branch-switcher/fix.js, run the script again to resume
+  - log: 2026-12-29T23:55:22Z @kj first fix refused twice by its verifier: an endless wait left an open submenu loading after an arrow key; second workflow tmp/workflows/branch-switcher/fix2.js, run wf_491e8591-11d
+  - log: 2026-12-30T03:38:06Z @kj review round 1 PLAN: a list kept from an earlier menu is reordered under the pointer by the late answer, a click runs another conversation than the highlighted one; the kept list is removed
+  - log: 2026-12-30T03:48:27Z @kj closed
 - [x] `DEF-PANE-426-REFRESH-SPIN` **Refresh icon turns without a click** - MINOR; the Refresh icon turns when the panel opens, on a JupyterLab theme load and on the refresh command, not only when clicked; cause: refresh() starts the turning for every caller; fix: only the button's click handler starts it; `src/core/panel.ts`
   - evidence: Jest DEF-PANE-426-REFRESH-SPIN cases and Galata panel-regressions.spec.ts case, red before; lint 0/0, Jest 527, pytest 644, Galata 129 of 129; build 1.3.58 plus the uncommitted change
   - related: ACC-PANE-277-REFRESH-CLICK
@@ -3116,3 +3142,11 @@ Test suites, lint and cross-runtime guards, and defects surfaced by review round
   - root-cause: 2026-12-21T19:21:48Z @kj early_client: setwinsize runs after spawn returns, racing the child's baseline read at routes.py:92; a resize after that read is overwritten by the 1x1 marking and the timeout restores 24x80; still_waits_for_a_client: cause unknown
   - log: 2026-12-21T19:21:48Z @kj added
   - log: 2026-12-23T11:45:41Z @kj closed
+- [x] `DEF-GUARD-429-LOAD-TIMING` **Three browser tests fail on a loaded machine** - MEDIUM; full Galata run at load 214 to 234: 127 of 130 pass; click-spinner:389 draws 18 frames where more than 20 are required; dot-theme:391 reads an empty fill, likely cause: list redraw detaches the dot; panel-regressions:1039 needs over 60 s for seven toasts; each passes alone
+  - evidence: full browser suite 127 of 127 in one run on the loaded machine, no failed, flaky or skipped test: logs/slop-sweep-galata-full.log
+  - test-tags: FUNCTIONAL
+  - repro: run the full Galata suite at a load average above 200
+  - log: 2026-12-30T02:12:10Z @kj added
+  - log: 2026-12-30T02:12:41Z @kj edited test-tags added "FUNCTIONAL"
+  - log: 2026-12-30T03:48:29Z @kj three tests corrected and accepted by the verifier, run wf_a27f3e26-1b0; closes when the full Galata run after the slop sweep is green
+  - log: 2026-12-30T06:12:16Z @kj closed

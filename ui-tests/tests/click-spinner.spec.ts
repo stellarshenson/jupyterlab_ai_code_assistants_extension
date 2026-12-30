@@ -1,8 +1,10 @@
 import { expect, test } from '@jupyterlab/galata';
 
 import {
+  branchRow,
   openPanelTab,
   panelId,
+  row,
   shutdownTerminals,
   terminalCount,
   waitForApplication
@@ -46,7 +48,6 @@ test.beforeEach(({ page }) => shutdownTerminals(page));
  */
 
 const PANEL = `#${panelId('claude')}`;
-const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const SESSIONS =
   '/jupyterlab-ai-code-assistants-extension/providers/claude/sessions';
 const DIALOG = '.jp-Dialog.jp-AiAssistantsPanel-spinnerDialog';
@@ -65,16 +66,17 @@ const LAUNCH_ROUTE = /\/providers\/[^/]+\/launch(\?|$)/;
 const SESSIONS_ROUTE = /\/providers\/claude\/sessions(\?|$)/;
 const TERMINALS_ROUTE = /\/api\/terminals(\?|$)/;
 
-/** The row whose name LINE reads exactly `name`. */
-function row(page: any, name: string) {
-  return page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', {
-      has: page.locator('.jp-AiAssistantsPanel-nameText', {
-        hasText: new RegExp(`^${name}$`)
-      })
-    })
-    .first();
+/** Hold every launch request until the returned function is called. */
+async function holdLaunch(page: any): Promise<() => void> {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await page.route(LAUNCH_ROUTE, async (route: any) => {
+    await held;
+    await route.continue();
+  });
+  return release;
 }
 
 /** The current conversation's display name for the project ending in
@@ -88,32 +90,6 @@ async function currentName(page: any, suffix: string): Promise<string> {
   );
   expect(found).toBeTruthy();
   return found!.name;
-}
-
-/** Click Branch Session on the named row, flat or in its mode submenu. */
-async function branchRow(page: any, name: string): Promise<void> {
-  const target = row(page, name);
-  await expect(target).toBeVisible({ timeout: 15000 });
-  await target.click({ button: 'right' });
-
-  const menu = page.locator(MENU).first();
-  await expect(menu).toBeVisible({ timeout: 15000 });
-  const flat = menu.locator('.lm-Menu-item[data-type="command"]', {
-    hasText: /^Branch Session$/
-  });
-  if (await flat.count()) {
-    await flat.click();
-    return;
-  }
-  await menu
-    .locator('.lm-Menu-itemLabel', { hasText: /^Branch Session$/ })
-    .hover();
-  const item = page
-    .locator('.lm-Menu')
-    .last()
-    .locator('.lm-Menu-item[data-type="command"]', { hasText: /^Normal$/ });
-  await expect(item).toBeVisible({ timeout: 10000 });
-  await item.click();
 }
 
 /** A theme token as the browser paints it, read off a probe element so it
@@ -141,43 +117,44 @@ const TITLES = [
 ].flatMap(label => [`Opening ${label}`, `Branching ${label} session`]);
 
 /** How far the spinner dialog's body and content overflow, at worst, over
- * one second of the ring turning, with the header cycling through every
- * title. Zero on both axes means no scrollbar can show. */
+ * one full turn of the ring in 5 degree steps, with the header cycling through
+ * every title. Zero on both axes means no scrollbar can show. */
 async function worstOverflow(page: any): Promise<Record<string, number>> {
-  return page
-    .locator(DIALOG)
-    .evaluate(async (dialog: Element, titles: string[]) => {
-      const header = dialog.querySelector('.jp-Dialog-header')!;
-      const shown = header.textContent;
-      const boxes = {
-        body: dialog.querySelector('.jp-Dialog-body')!,
-        content: dialog.querySelector('.jp-Dialog-content')!
-      };
-      const worst: Record<string, number> = {
-        bodyY: 0,
-        bodyX: 0,
-        contentY: 0,
-        contentX: 0,
-        frames: 0
-      };
-      const start = performance.now();
-      while (performance.now() - start < 1000) {
-        await new Promise(resolve => requestAnimationFrame(resolve));
-        header.textContent = titles[worst.frames++ % titles.length];
-        for (const [name, box] of Object.entries(boxes)) {
-          worst[`${name}Y`] = Math.max(
-            worst[`${name}Y`],
-            box.scrollHeight - box.clientHeight
-          );
-          worst[`${name}X`] = Math.max(
-            worst[`${name}X`],
-            box.scrollWidth - box.clientWidth
-          );
-        }
+  return page.locator(DIALOG).evaluate((dialog: Element, titles: string[]) => {
+    const header = dialog.querySelector('.jp-Dialog-header')!;
+    const shown = header.textContent;
+    const boxes = {
+      body: dialog.querySelector('.jp-Dialog-body')!,
+      content: dialog.querySelector('.jp-Dialog-content')!
+    };
+    const worst: Record<string, number> = {
+      bodyY: 0,
+      bodyX: 0,
+      contentY: 0,
+      contentX: 0
+    };
+    const turn = dialog
+      .querySelector('.jp-AiAssistantsPanel-launchSpinner')!
+      .getAnimations()[0];
+    const duration = Number(turn.effect!.getTiming().duration);
+    // Set, not awaited: how many frames a second holds depends on the machine.
+    for (let step = 0; step < 72; step++) {
+      turn.currentTime = (duration * step) / 72;
+      header.textContent = titles[step % titles.length];
+      for (const [name, box] of Object.entries(boxes)) {
+        worst[`${name}Y`] = Math.max(
+          worst[`${name}Y`],
+          box.scrollHeight - box.clientHeight
+        );
+        worst[`${name}X`] = Math.max(
+          worst[`${name}X`],
+          box.scrollWidth - box.clientWidth
+        );
       }
-      header.textContent = shown;
-      return worst;
-    }, TITLES);
+    }
+    header.textContent = shown;
+    return worst;
+  }, TITLES);
 }
 
 /** The focused element's outline style and width. */
@@ -258,14 +235,11 @@ async function expectSpinnerDialog(page: any, title: string): Promise<void> {
 
   // No scrollbar beside the turning ring, whatever the title
   // (DEF-PANE-329-SPINNER-SIZE).
-  const overflow = await worstOverflow(page);
-  expect(overflow.frames).toBeGreaterThan(20);
-  expect(overflow).toEqual({
+  expect(await worstOverflow(page)).toEqual({
     bodyY: 0,
     bodyX: 0,
     contentY: 0,
-    contentX: 0,
-    frames: overflow.frames
+    contentX: 0
   });
 
   // Hide is the one primary, marked by its fill - JupyterLab's accept fill,
@@ -516,14 +490,7 @@ test('a hidden click opens its terminal behind the current tab, without the keyb
   await openPanelTab(page, 'claude');
 
   // The launch answers only once the user has hidden the dialog and moved on.
-  let release!: () => void;
-  const held = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  await page.route(LAUNCH_ROUTE, async (route: any) => {
-    await held;
-    await route.continue();
-  });
+  const release = await holdLaunch(page);
 
   const name = await currentName(page, 'spinner-fixture');
   const before = await terminalCount(page);
@@ -756,14 +723,7 @@ test('DEF-PANE-412-HIDE-FRONT: a Hide with no current widget leaves the terminal
   await openPanelTab(page, 'claude');
 
   // The launch answers only once the user has hidden the dialog.
-  let release!: () => void;
-  const held = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  await page.route(LAUNCH_ROUTE, async (route: any) => {
-    await held;
-    await route.continue();
-  });
+  const release = await holdLaunch(page);
 
   const name = await currentName(page, 'spinner-fixture');
   const before = await terminalCount(page);
@@ -824,14 +784,7 @@ test('the second click of a double-click on Hide keeps the dialog, and a later c
 
   // The launch answers only after the test, so the dialog stays up for the
   // clicks below.
-  let release!: () => void;
-  const held = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  await page.route(LAUNCH_ROUTE, async (route: any) => {
-    await held;
-    await route.continue();
-  });
+  const release = await holdLaunch(page);
 
   const target = row(page, await currentName(page, 'spinner-fixture'));
   await expect(target).toBeVisible({ timeout: 15000 });
@@ -873,14 +826,7 @@ test('an Enter or Space held on a row does not press Hide', async ({
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  let release!: () => void;
-  const held = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  await page.route(LAUNCH_ROUTE, async (route: any) => {
-    await held;
-    await route.continue();
-  });
+  const release = await holdLaunch(page);
 
   const target = row(page, await currentName(page, 'spinner-fixture'));
   await expect(target).toBeVisible({ timeout: 15000 });
@@ -909,14 +855,7 @@ test('a list redraw between the press and the release of a row click still opens
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  let release!: () => void;
-  const held = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  await page.route(LAUNCH_ROUTE, async (route: any) => {
-    await held;
-    await route.continue();
-  });
+  const release = await holdLaunch(page);
 
   const target = row(page, await currentName(page, 'spinner-fixture'));
   await expect(target).toBeVisible({ timeout: 15000 });
@@ -947,14 +886,7 @@ async function hideStraddlingTheClose(
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  let answer!: () => void;
-  const held = new Promise<void>(resolve => {
-    answer = resolve;
-  });
-  await page.route(LAUNCH_ROUTE, async (route: any) => {
-    await held;
-    await route.continue();
-  });
+  const answer = await holdLaunch(page);
 
   const name = await currentName(page, 'spinner-fixture');
   const target = row(page, name);

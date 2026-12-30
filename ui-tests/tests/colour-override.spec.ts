@@ -1,6 +1,6 @@
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import { openPanelTab, openRowMenu, waitForApplication } from './shared';
 
 /**
  * A tab colour the user sets by hand outranks the assistant's own colour, and
@@ -22,8 +22,6 @@ import { openPanelTab, panelId, waitForApplication } from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
 
-const PANEL = `#${panelId('claude')}`;
-const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const RESET = 'Reset Tab Colour';
 
 /** The seeded project's `/color` tint, as claude's store maps it. */
@@ -103,16 +101,7 @@ async function seedColour(
 async function openBranchyMenu(page: any) {
   await page.goto();
   await openPanelTab(page, 'claude');
-  const panel = page.locator(PANEL);
-  await expect(panel).toBeVisible();
-  const row = panel
-    .locator('.jp-AiAssistantsPanel-row', { hasText: 'branchy' })
-    .first();
-  await expect(row).toBeVisible({ timeout: 15000 });
-  await row.click({ button: 'right' });
-  const menu = page.locator(MENU).first();
-  await expect(menu).toBeVisible({ timeout: 15000 });
-  return menu;
+  return openRowMenu(page, 'branchy');
 }
 
 test.afterEach(async ({ page }) => {

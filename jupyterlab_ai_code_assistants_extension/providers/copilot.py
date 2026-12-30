@@ -48,12 +48,13 @@ from ..core.store import (
     SessionNotFound,
     SessionStore,
     cmdline_args,
-    dispose_path,
     flag_value,
+    fork_name,
     mtime_ms,
     process_children,
     process_cmdline,
     process_comm,
+    replace_keeping_mtime,
 )
 
 # A refused deletion is otherwise invisible: the count simply comes back short
@@ -362,13 +363,8 @@ class CopilotStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per recorded cwd, newest first.
-
-        ``root_dir`` is ignored: the session store is the authority on which
-        projects exist, and a project outside the served root is still a
-        session the user may want to resume.
-        """
+    def list_sessions(self) -> list[dict]:
+        """One row per recorded cwd, newest first."""
         projects: dict[str, dict[str, dict]] = {}
         for sid, session in self._scan().items():
             projects.setdefault(session["cwd"], {})[sid] = session
@@ -424,11 +420,6 @@ class CopilotStore(SessionStore):
             "branches": branches,
         }
 
-    def resolve_current(self, encoded_path: str) -> str | None:
-        sessions = self._project(encoded_path)
-        current = self._current(self._pin(encoded_path), sessions) if sessions else None
-        return current["session_id"] if current else None
-
     def switch(self, encoded_path: str, session_id: str) -> dict | None:
         """Validate ``session_id`` and stamp its activity file's mtime.
 
@@ -450,18 +441,6 @@ class CopilotStore(SessionStore):
 
     # -- mutation --------------------------------------------------------
 
-    def _dispose(self, sessions: dict[str, dict], ids: list[str], to_trash: bool) -> list[str]:
-        """Dispose of each named session; answer the ids that actually went."""
-        removed: list[str] = []
-        for sid in ids:
-            try:
-                dispose_path(sessions[sid]["path"], to_trash)
-            except OSError as err:
-                _log.warning("copilot could not dispose of %s: %s", sid, err)
-                continue
-            removed.append(sid)
-        return removed
-
     def remove(self, encoded_path: str, to_trash: bool = False) -> list[str] | None:
         """Drop every session recorded under this cwd, one at a time.
 
@@ -472,7 +451,9 @@ class CopilotStore(SessionStore):
         sessions = self._project(encoded_path)
         if not sessions:
             return None
-        return self._dispose(sessions, list(sessions), to_trash)
+        return self.dispose_each(
+            {sid: session["path"] for sid, session in sessions.items()}, to_trash
+        )
 
     def delete_branches(
         self, encoded_path: str, session_ids: list, to_trash: bool = False
@@ -488,8 +469,14 @@ class CopilotStore(SessionStore):
             return None
         current = self._current(self._pin(encoded_path), sessions)
         keep = current["session_id"] if current else None
-        ids = [sid for sid in session_ids if sid in sessions and sid != keep]
-        return self._dispose(sessions, ids, to_trash)
+        return self.dispose_each(
+            {
+                sid: sessions[sid]["path"]
+                for sid in session_ids
+                if sid in sessions and sid != keep
+            },
+            to_trash,
+        )
 
     def fork(
         self, encoded_path: str, session_id: str, name: str | None = None
@@ -501,19 +488,13 @@ class CopilotStore(SessionStore):
         stay behind: they name the process running the parent. A failed copy
         takes its directory with it, so a half-copied session never lists.
         """
-        if not isinstance(session_id, str) or (
-            name is not None and not isinstance(name, str)
-        ):
+        if not isinstance(session_id, str):
             return None
         sessions = self._project(encoded_path)
         session = sessions.get(session_id) if sessions else None
         if session is None:
             return None
         new_id = str(uuid.uuid4())
-        if name and name.strip():
-            fork_name = name.strip()
-        else:
-            fork_name = f"Fork of {session['title'] or self.short_id(session_id)}"
         dst = self.root / new_id
         try:
             dst.mkdir()
@@ -535,7 +516,12 @@ class CopilotStore(SessionStore):
                     stamp_events(session["events"].read_bytes(), new_id)
                 )
             copied.write_text(
-                stamp_workspace(yaml_text, fork_name, new_id), encoding="utf-8"
+                stamp_workspace(
+                    yaml_text,
+                    fork_name(name, session["title"] or self.short_id(session_id)),
+                    new_id,
+                ),
+                encoding="utf-8",
             )
         except (OSError, ValueError) as err:
             _log.warning("copilot could not fork %s: %s", session_id, err)
@@ -561,16 +547,11 @@ class CopilotStore(SessionStore):
         if session is None:
             return None
         workspace = session["workspace"]
-        tmp = workspace.with_name(f"{workspace.name}.rename")
         try:
-            before = workspace.stat()
             content = stamp_workspace(workspace.read_text(encoding="utf-8"), name)
-            tmp.write_text(content, encoding="utf-8")
-            os.utime(tmp, (before.st_atime, before.st_mtime))
-            os.replace(tmp, workspace)
+            replace_keeping_mtime(workspace, content.encode("utf-8"))
         except (OSError, ValueError) as err:
             _log.warning("copilot could not rename %s: %s", session_id, err)
-            tmp.unlink(missing_ok=True)
             return None
         _workspace_memo.drop(workspace)
         return name

@@ -9,18 +9,6 @@
  * markup with the icon the Launcher should have drawn.
  */
 
-// Same stubs as panel.spec.ts: the ui-components barrel reaches two ESM-only
-// packages the jest config does not transform, and nothing here renders a
-// toolbar or a web component.
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
-
 import { LabIcon } from '@jupyterlab/ui-components';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';

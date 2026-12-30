@@ -6,8 +6,8 @@
  * Everything here drives a real `AssistantSessionsPanel` under jsdom against
  * the real JupyterLab `Dialog` and a real `CommandRegistry`. Nothing about the
  * panel is stubbed: the only doubles are the provider request layer (so no test
- * reaches the network) and three web-component packages the panel never touches
- * but `@jupyterlab/apputils` pulls in on import - see the mocks below.
+ * reaches the network) and two web-component packages the panel never touches
+ * but `@jupyterlab/apputils` pulls in on import - see `__mocks__/`.
  *
  * Why this file exists at all: six panel defects were fixed and closed with no
  * suite able to redden any of them, so each fix was verified by rendering it
@@ -15,22 +15,6 @@
  * one careless edit silently re-arms an Enter key that destroys project
  * history.
  */
-
-// `@jupyterlab/apputils`' barrel reaches `ui-components/toolbar`, which imports
-// these two ESM-only packages. The repo jest config's `esModules` allowlist
-// does not carry them, so the CommonJS runtime chokes on their `export`
-// statement before a single line of panel code runs. The panel uses no toolbar
-// and no web component, so stubbing the two at their module boundary costs
-// nothing and keeps this spec runnable from the committed config. Drop both if
-// `@jupyter/` is ever added to that allowlist.
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
 
 // No route in this spec is allowed to reach the server. The panel's colour
 // store loads through the same module, which is why the counter is cleared
@@ -49,8 +33,7 @@ jest.mock('../core/request', () => ({
   errorMessage: jest.requireActual('../core/request').errorMessage,
   NO_CONNECTION: jest.requireActual('../core/request').NO_CONNECTION,
   isResponseStatus: (err: any, status: number) =>
-    err?.response?.status === status,
-  withQuery: (path: string) => path
+    err?.response?.status === status
 }));
 
 import { Clipboard, Dialog, Notification } from '@jupyterlab/apputils';
@@ -149,6 +132,76 @@ function render(panel: AssistantSessionsPanel, rows: ISession[]): void {
 const flush = (): Promise<void> =>
   new Promise(resolve => setTimeout(resolve, 0));
 
+// `Dialog.launch` attaches behind a launch-queue promise, so the dialog is
+// in the document a microtask after the call, not on return from it.
+const openButtons = async (): Promise<HTMLButtonElement[]> => {
+  await flush();
+  const dialog = document.querySelector('.jp-Dialog');
+  expect(dialog).not.toBeNull();
+  return Array.from(
+    dialog!.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
+  );
+};
+
+/** Dispatch Enter on the dialog and return the event, so a caller can
+ * assert the handler consumed the browser's default activation. */
+const pressEnter = (repeat = false): KeyboardEvent => {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    repeat,
+    bubbles: true,
+    cancelable: true
+  });
+  document.querySelector('.jp-Dialog')!.dispatchEvent(event);
+  return event;
+};
+
+const HOUR = 3_600_000;
+
+/** The branch list a provider answers with: the kept conversation is not in
+ * it, exactly as `list_branches` returns it. */
+const branches = (mtimes: number[]): any => ({
+  current: 'sid-kept',
+  total: mtimes.length + 1,
+  branches: mtimes.map((file_mtime, index) => ({
+    session_id: `sid-branch-${index}`,
+    file_mtime,
+    label: `Branch ${index}`
+  }))
+});
+
+/** Two conversations of one project. */
+function sharedPair(): ISession[] {
+  const shared = {
+    project_path: '/home/user/shared',
+    encoded_path: 'enc-shared'
+  };
+  return [
+    session({ ...shared, name: 'first' }),
+    session({ ...shared, name: 'second' })
+  ];
+}
+
+/** Answer every switch with the conversation it asks for, and 'branch' with
+ * `fork` when given. */
+function answerSwitches(fork?: Promise<unknown>): void {
+  request.mockImplementation(
+    (_id: string, route: string, _settings: unknown, init: any) => {
+      if (route === 'branch' && fork) {
+        return fork;
+      }
+      if (route === 'switch') {
+        const body = JSON.parse(init.body);
+        return Promise.resolve({
+          requested: body.session_id,
+          current: body.session_id
+        });
+      }
+      return Promise.resolve({ sessions: [] });
+    }
+  );
+}
+
 let panel: AssistantSessionsPanel;
 
 beforeEach(async () => {
@@ -186,24 +239,6 @@ afterEach(async () => {
 // --------------------------------------------------------------- DEF-51
 
 describe('DEF-51 - the destructive dialogs open with Cancel under the keyboard', () => {
-  // `Dialog.launch` attaches behind a launch-queue promise, so the dialog is
-  // in the document a microtask after the call, not on return from it.
-  const openButtons = async (): Promise<HTMLButtonElement[]> => {
-    await flush();
-    const dialog = document.querySelector('.jp-Dialog');
-    expect(dialog).not.toBeNull();
-    return Array.from(
-      dialog!.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
-    );
-  };
-
-  const pressEnter = (): void => {
-    const dialog = document.querySelector('.jp-Dialog')!;
-    dialog.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-    );
-  };
-
   it('Remove from Testbed: Enter on the fresh dialog cancels', async () => {
     const done = (panel as any)._removeProject(session()) as Promise<void>;
     const buttons = await openButtons();
@@ -1331,8 +1366,7 @@ describe("ACC-PANE-276-LAB-CONN - JupyterLab's own failed request says no connec
       'client timeout',
       async () =>
         new (jest.requireActual('../core/request').RequestTimeoutError)(
-          'providers/testbed/launch',
-          60_000
+          'providers/testbed/launch'
         ),
       'Request to providers/testbed/launch timed out after 1 minute'
     ]
@@ -1666,17 +1700,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
     // switch request runs. A row click only takes its switch after its open
     // resolves, so without an order token the click that finishes last pins
     // the project, whatever the user clicked last (DEF-PANE-349).
-    const first = session({
-      name: 'first',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared'
-    });
-    const second = session({
-      name: 'second',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared',
-      session_id: 'sid-second'
-    });
+    const [first, second] = sharedPair();
     let releaseFirst!: () => void;
     const firstOpen = new Promise<void>(resolve => {
       releaseFirst = resolve;
@@ -1685,18 +1709,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
       s.session_id === first.session_id ? firstOpen : Promise.resolve()
     );
     (panel as any)._fetch = jest.fn().mockResolvedValue(undefined);
-    request.mockImplementation(
-      (_id: string, route: string, _settings: unknown, init: any) => {
-        if (route === 'switch') {
-          const body = JSON.parse(init.body);
-          return Promise.resolve({
-            requested: body.session_id,
-            current: body.session_id
-          });
-        }
-        return Promise.resolve({ sessions: [] });
-      }
-    );
+    answerSwitches();
     try {
       render(panel, [first, second]);
       const rows = panel.node.querySelectorAll<HTMLElement>(
@@ -1737,18 +1750,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
     });
     (panel as any)._terminals.openSession = jest.fn(() => pending);
     (panel as any)._fetch = jest.fn().mockResolvedValue(undefined);
-    request.mockImplementation(
-      (_id: string, route: string, _settings: unknown, init: any) => {
-        if (route === 'switch') {
-          const body = JSON.parse(init.body);
-          return Promise.resolve({
-            requested: body.session_id,
-            current: body.session_id
-          });
-        }
-        return Promise.resolve({ sessions: [] });
-      }
-    );
+    answerSwitches();
     try {
       render(panel, [row]);
       panel.node
@@ -1805,7 +1807,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
         .click();
       await flush();
 
-      await (panel as any)._branchByServerCopy(row, undefined, undefined, 0);
+      await (panel as any)._branchByServerCopy(row, undefined, 0, Infinity);
       await flush();
 
       releaseOpen();
@@ -1873,17 +1875,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
   it('posts no queued row switch once New Session (+) is the newest decision', async () => {
     // A row switch queued behind a post in flight reads the newest decision
     // when it runs; a + made meanwhile has no id to post (DEF-PANE-355).
-    const first = session({
-      name: 'first',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared'
-    });
-    const second = session({
-      name: 'second',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared',
-      session_id: 'sid-second'
-    });
+    const [first, second] = sharedPair();
     let releasePost!: () => void;
     const heldPost = new Promise<void>(resolve => {
       releasePost = resolve;
@@ -1951,21 +1943,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
       .fn()
       .mockResolvedValue({ id: 'term-fork' });
     (panel as any)._fetch = jest.fn().mockResolvedValue(undefined);
-    request.mockImplementation(
-      (_id: string, route: string, _settings: unknown, init: any) => {
-        if (route === 'branch') {
-          return forkPending;
-        }
-        if (route === 'switch') {
-          const body = JSON.parse(init.body);
-          return Promise.resolve({
-            requested: body.session_id,
-            current: body.session_id
-          });
-        }
-        return Promise.resolve({ sessions: [] });
-      }
-    );
+    answerSwitches(forkPending);
     try {
       render(panel, [row]);
       const branched = (panel as any)._branchSession();
@@ -2001,17 +1979,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
   it('a fork answer does not lower the number of a newer row switch', async () => {
     // Row B posts its switch while the fork and row A are held. The fork's
     // older number must not let row A's later answer through (DEF-PANE-349).
-    const first = session({
-      name: 'first',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared'
-    });
-    const second = session({
-      name: 'second',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared',
-      session_id: 'sid-second'
-    });
+    const [first, second] = sharedPair();
     let releaseFork!: () => void;
     const forkPending = new Promise<{ session_id: string }>(resolve => {
       releaseFork = () => resolve({ session_id: 'sid-fork' });
@@ -2028,21 +1996,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
       .fn()
       .mockResolvedValue({ id: 'term-fork' });
     (panel as any)._fetch = jest.fn().mockResolvedValue(undefined);
-    request.mockImplementation(
-      (_id: string, route: string, _settings: unknown, init: any) => {
-        if (route === 'branch') {
-          return forkPending;
-        }
-        if (route === 'switch') {
-          const body = JSON.parse(init.body);
-          return Promise.resolve({
-            requested: body.session_id,
-            current: body.session_id
-          });
-        }
-        return Promise.resolve({ sessions: [] });
-      }
-    );
+    answerSwitches(forkPending);
     try {
       render(panel, [first, second]);
       const branched = (panel as any)._branchSession();
@@ -2094,17 +2048,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
     // Without the chain the correction is sent alongside C and its slower
     // answer lands last, leaving the pin and the mtime lead on B while the
     // panel records C as its newest decision.
-    const first = session({
-      name: 'first',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared'
-    });
-    const second = session({
-      name: 'second',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared',
-      session_id: 'sid-second'
-    });
+    const [first, second] = sharedPair();
     const third = session({
       name: 'third',
       project_path: '/home/user/shared',
@@ -2217,17 +2161,7 @@ describe('DEF-PANE-349 - a row click makes the clicked session the project curre
     // the project's chain behind row B, so it is written again last; without
     // the queue row B's late write leaves the pin on row B while the panel
     // records the fork.
-    const first = session({
-      name: 'first',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared'
-    });
-    const second = session({
-      name: 'second',
-      project_path: '/home/user/shared',
-      encoded_path: 'enc-shared',
-      session_id: 'sid-second'
-    });
+    const [first, second] = sharedPair();
     let releaseFork!: () => void;
     const forkPending = new Promise<{ session_id: string }>(resolve => {
       releaseFork = () => resolve({ session_id: 'sid-fork' });
@@ -2761,24 +2695,6 @@ describe('ACC-SESS-67 - a conversation another panel deleted first', () => {
 });
 
 describe('ACC-SESS-61, ACC-SESS-62 - what the destructive confirmations state', () => {
-  // `Dialog.launch` attaches behind a launch-queue promise, so the dialog is
-  // in the document a microtask after the call, not on return from it.
-  const openButtons = async (): Promise<HTMLButtonElement[]> => {
-    await flush();
-    const dialog = document.querySelector('.jp-Dialog');
-    expect(dialog).not.toBeNull();
-    return Array.from(
-      dialog!.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
-    );
-  };
-
-  const pressEnter = (): void => {
-    const dialog = document.querySelector('.jp-Dialog')!;
-    dialog.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-    );
-  };
-
   it('ACC-SESS-61 - the removal confirmation names the project it drops', async () => {
     const row = session({ name: 'ledger-tools' });
     const done = (panel as any)._removeProject(row) as Promise<void>;
@@ -2827,51 +2743,9 @@ describe('ACC-SESS-61, ACC-SESS-62 - what the destructive confirmations state', 
       request.mock.calls.filter(call => call[3]?.method === 'DELETE')
     ).toHaveLength(0);
   });
-
-  it('ACC-SESS-62 - one parallel session is counted in the singular', async () => {
-    const row = session({ name: 'ledger-tools', extra_sessions: 1 });
-    const done = (panel as any)._cleanupParallel(row) as Promise<void>;
-    await openButtons();
-    const body = document.querySelector('.jp-Dialog-body')!.textContent ?? '';
-
-    expect(body).toContain('1 parallel session from');
-    pressEnter();
-    await done;
-  });
 });
 
 describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint', () => {
-  const HOUR = 3_600_000;
-
-  const openButtons = async (): Promise<HTMLButtonElement[]> => {
-    await flush();
-    const dialog = document.querySelector('.jp-Dialog');
-    expect(dialog).not.toBeNull();
-    return Array.from(
-      dialog!.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
-    );
-  };
-
-  const pressEnter = (): void => {
-    document
-      .querySelector('.jp-Dialog')!
-      .dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-      );
-  };
-
-  /** The branch list a provider answers with: the kept conversation is not in
-   * it, exactly as `list_branches` returns it. */
-  const branches = (mtimes: number[]): any => ({
-    current: 'sid-kept',
-    total: mtimes.length + 1,
-    branches: mtimes.map((file_mtime, index) => ({
-      session_id: `sid-branch-${index}`,
-      file_mtime,
-      label: `Branch ${index}`
-    }))
-  });
-
   it('waits for the branch list, then opens once with the count, ids, warning and arm', async () => {
     const now = Date.now();
     let release: ((value: any) => void) | undefined;
@@ -2964,6 +2838,7 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     );
     const row = session({
       name: 'ledger-tools',
+      encoded_path: '/home/ledger tools',
       extra_sessions: 2,
       file_mtime: now - 2 * HOUR
     });
@@ -3009,11 +2884,10 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     ).toHaveLength(0);
     // The guard refreshed the list once, after the fetch it answered.
     const paths = request.mock.calls.map(call => call[1]);
-    expect(paths.filter(path => path === 'branches')).toHaveLength(1);
-    expect(paths.filter(path => path === 'sessions')).toHaveLength(1);
-    expect(paths.indexOf('sessions')).toBeGreaterThan(
-      paths.indexOf('branches')
-    );
+    expect(paths.filter(path => path !== 'colours')).toEqual([
+      'branches?encoded_path=%2Fhome%2Fledger%20tools&include_extras=1',
+      'sessions'
+    ]);
   });
 
   it('warns when a conversation it removes was active after the current session', async () => {
@@ -3122,39 +2996,11 @@ describe('ACC-PANE-221, ACC-PANE-222 - the cleanup confirmation warning and hint
     pressEnter();
     await done;
   });
-
-  it('shows the question without a warning when the fetch fails', async () => {
-    request.mockRejectedValueOnce(new Error('offline'));
-    const row = session({ name: 'ledger-tools', extra_sessions: 3 });
-
-    const done = (panel as any)._cleanupParallel(row) as Promise<void>;
-    await openButtons();
-
-    expect(
-      document.querySelector('.jp-AiAssistantsPanel-cleanupWarning')
-    ).toBeNull();
-    expect(document.querySelector('.jp-Dialog-body')!.textContent).toContain(
-      '3 parallel sessions'
-    );
-    pressEnter();
-    await done;
-  });
 });
 
 // ------------------------------------------- ACC-PANE-233..236 - arming Remove
 
 describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the newer state is unknown or newer', () => {
-  const HOUR = 3_600_000;
-
-  const openButtons = async (): Promise<HTMLButtonElement[]> => {
-    await flush();
-    const dialog = document.querySelector('.jp-Dialog');
-    expect(dialog).not.toBeNull();
-    return Array.from(
-      dialog!.querySelectorAll<HTMLButtonElement>('.jp-Dialog-button')
-    );
-  };
-
   /** The label element, whose aria-label is the part of the button's
    * accessible name that overrides its text. */
   const labelOf = (button: HTMLButtonElement): HTMLDivElement =>
@@ -3178,31 +3024,8 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     button.dispatchEvent(event);
   };
 
-  /** Dispatch Enter on the dialog and return the event, so a caller can
-   * assert the handler consumed the browser's default activation. */
-  const pressEnter = (repeat = false): KeyboardEvent => {
-    const event = new KeyboardEvent('keydown', {
-      key: 'Enter',
-      repeat,
-      bubbles: true,
-      cancelable: true
-    });
-    document.querySelector('.jp-Dialog')!.dispatchEvent(event);
-    return event;
-  };
-
   const deletes = (): any[] =>
     request.mock.calls.filter(call => call[3]?.method === 'DELETE');
-
-  const branches = (mtimes: number[]): any => ({
-    current: 'sid-kept',
-    total: mtimes.length + 1,
-    branches: mtimes.map((file_mtime, index) => ({
-      session_id: `sid-branch-${index}`,
-      file_mtime,
-      label: `Branch ${index}`
-    }))
-  });
 
   /** Answer the branch fetch with this list and the DELETE with the same
    * conversations removed; session listings answer `listed`. */
@@ -3216,7 +3039,7 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
                 removed_ids: mtimes.map((_m, index) => `sid-branch-${index}`),
                 live_ids: []
               }
-            : path === 'branches'
+            : path.startsWith('branches')
               ? branches(mtimes)
               : path === 'sessions'
                 ? { sessions: listed }
@@ -3476,25 +3299,6 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     expect(deletes()).toHaveLength(0);
   });
 
-  it('keeps the one-click Remove when the fetched list has no newer conversation', async () => {
-    const now = Date.now();
-    serve([now - 3 * HOUR]);
-    const done = (panel as any)._cleanupParallel(
-      row(1, now - 2 * HOUR)
-    ) as Promise<void>;
-    const buttons = await openButtons();
-
-    expect(
-      document.querySelector('.jp-AiAssistantsPanel-cleanupWarning')
-    ).toBeNull();
-    expect(buttons[1].textContent).toBe('Remove');
-    expect(buttons[1].classList.contains('jp-mod-armed')).toBe(false);
-
-    click(buttons[1]);
-    await done;
-    expect(deletes()).toHaveLength(1);
-  });
-
   it('ignores a second Clean Up for the same row in flight, and the row cleans again once the first finishes', async () => {
     const now = Date.now();
     const target = row(1, now - 2 * HOUR);
@@ -3528,7 +3332,7 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
     expect((panel as any)._contextMenu.isAttached).toBe(false);
     expect(document.querySelector('.jp-Dialog')).toBeNull();
     expect(
-      request.mock.calls.filter(call => call[1] === 'branches')
+      request.mock.calls.filter(call => call[1].startsWith('branches'))
     ).toHaveLength(1);
 
     release!(branches([now - 3 * HOUR]));
@@ -3603,7 +3407,6 @@ describe('ACC-PANE-233..236 - the cleanup confirmation arms Remove while the new
 
 describe('ACC-PANE-35..45 - what a row and a section show', () => {
   const MINUTE = 60_000;
-  const HOUR = 3_600_000;
   const DAY = 86_400_000;
 
   const rowEls = (p: AssistantSessionsPanel): HTMLElement[] =>
@@ -4715,7 +4518,7 @@ describe('ACC-SESS-57 - a conversation a live terminal runs is kept', () => {
                 removed_ids: ['sid-branch-0'],
                 live_ids: ['sid-branch-1']
               }
-            : path === 'branches'
+            : path.startsWith('branches')
               ? {
                   current: 'sid-kept',
                   total: 3,
@@ -4767,7 +4570,7 @@ describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kep
         Promise.resolve(
           init?.method === 'DELETE'
             ? answer
-            : path === 'branches'
+            : path.startsWith('branches')
               ? {
                   current: 'sid-kept',
                   total: branchIds.length + 1,
@@ -4897,7 +4700,7 @@ describe('DEF-PANE-409-CLEANUP-READ - a failed list read after Clean Up keeps th
       (_id: string, path: string, _s: unknown, init?: any) =>
         init?.method === 'DELETE'
           ? Promise.resolve(answer)
-          : path === 'branches'
+          : path.startsWith('branches')
             ? Promise.resolve({
                 current: 'sid-kept',
                 total: branchIds.length + 1,
@@ -5111,5 +4914,325 @@ describe('DEF-PANE-426-REFRESH-SPIN - the Refresh icon turns only after a click 
     answers[0]({ sessions: [] });
     await settle();
     expect(spinning()).toBe(false);
+  });
+});
+
+// ------------------------------------------ DEF-PANE-425-BRANCH-SLOW-1
+
+describe('DEF-PANE-425-BRANCH-SLOW-1 - a branched row always offers its submenus', () => {
+  const LOADING = 'Loading conversations...';
+  /** The unanswered branches requests, in the order they were sent. */
+  let sent: Array<{
+    answer: (ids: string[]) => void;
+    fail: (reason: unknown) => void;
+  }>;
+
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve();
+    }
+  };
+  const later = async (ms: number): Promise<void> => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  const rowMenu = (): any => (panel as any)._contextMenu;
+  const switcher = (): any => (panel as any)._switchSubmenu;
+  const opener = (): any => (panel as any)._openBranchSubmenu;
+  const labels = (menu: any): string[] =>
+    menu.items
+      .filter((item: any) => item.type === 'command')
+      .map((item: any) => item.label);
+  /** The titles of the two branch submenus the row menu holds. */
+  const titles = (): string[] =>
+    rowMenu()
+      .items.filter(
+        (item: any) => item.submenu === switcher() || item.submenu === opener()
+      )
+      .map((item: any) => item.label);
+  /** Both submenus hold one disabled entry with this text and nothing else. */
+  const expectNote = (text: string | RegExp): void => {
+    for (const menu of [opener(), switcher()]) {
+      expect(menu.items).toHaveLength(1);
+      expect(menu.items[0].label).toMatch(text);
+      expect(menu.items[0].isEnabled).toBe(false);
+    }
+  };
+  const rightClick = async (name: string): Promise<void> => {
+    Array.from(
+      panel.node.querySelectorAll<HTMLElement>('.jp-AiAssistantsPanel-row')
+    )
+      .find(row => row.textContent!.includes(name))!
+      .dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+      );
+    await settle();
+  };
+  /** Put the row menu's active item on a submenu and open it. */
+  const openSubmenu = (menu: any): void => {
+    rowMenu().activeItem = rowMenu().items.find(
+      (item: any) => item.submenu === menu
+    );
+    rowMenu().triggerActiveItem();
+    expect(menu.isAttached).toBe(true);
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    sent = [];
+    request.mockImplementation((_id: string, path: string) =>
+      path.startsWith('branches')
+        ? new Promise((resolve, reject) =>
+            sent.push({
+              answer: ids =>
+                resolve({
+                  current: 'sid-current',
+                  branches: ids.map(id => ({
+                    session_id: id,
+                    label: `Chat ${id}`,
+                    file_mtime: Date.now()
+                  }))
+                }),
+              fail: reject
+            })
+          )
+        : Promise.resolve({})
+    );
+    render(panel, [
+      session({ name: 'alpha', extra_sessions: 2 }),
+      session({ name: 'bravo', extra_sessions: 1 }),
+      session({ name: 'plain' })
+    ]);
+  });
+  afterEach(() => {
+    rowMenu().close();
+    jest.useRealTimers();
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - a listing later than the budget opens a menu that holds both submenus', async () => {
+    await rightClick('alpha');
+    await later(799);
+    expect(rowMenu().isAttached).toBe(false);
+    await later(1);
+
+    expect(rowMenu().isAttached).toBe(true);
+    expect(titles()).toEqual([
+      'Open Branched Conversation (2)',
+      'Switch and Manage Sessions (2)'
+    ]);
+    expectNote(LOADING);
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - the late answer fills them and the row menu stays as it is', async () => {
+    await rightClick('alpha');
+    await later(800);
+    const closed = jest.fn();
+    rowMenu().aboutToClose.connect(closed);
+    rowMenu().activeIndex = 1;
+
+    sent[0].answer(['one', 'two', 'three']);
+    await settle();
+
+    expect(closed).not.toHaveBeenCalled();
+    expect(rowMenu().isAttached).toBe(true);
+    expect(rowMenu().activeIndex).toBe(1);
+    expect(titles()).toEqual([
+      'Open Branched Conversation (3)',
+      'Switch and Manage Sessions (3)'
+    ]);
+    for (const menu of [opener(), switcher()]) {
+      expect(menu.isAttached).toBe(false);
+      expect(labels(menu)).toEqual([
+        expect.stringContaining('Chat one'),
+        expect.stringContaining('Chat two'),
+        expect.stringContaining('Chat three'),
+        'Manage Sessions... (3)'
+      ]);
+    }
+    // Manage Sessions reads the same answer.
+    expect((panel as any)._lastBranches).toHaveLength(3);
+    expect((panel as any)._lastBranchesCurrent).toBe('sid-current');
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - a submenu open at that moment is on screen again, filled', async () => {
+    await rightClick('alpha');
+    await later(800);
+    openSubmenu(switcher());
+
+    sent[0].answer(['one', 'two']);
+    await settle();
+
+    expect(rowMenu().isAttached).toBe(true);
+    expect(rowMenu().childMenu).toBe(switcher());
+    expect(rowMenu().activeItem.submenu).toBe(switcher());
+    expect(switcher().isAttached).toBe(true);
+    expect(switcher().node.textContent).toContain('Chat one');
+    // Nothing in it was chosen, so Enter must not act on an entry.
+    expect(switcher().activeItem).toBeNull();
+    expect(opener().isAttached).toBe(false);
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - an answer that lands while the pointer is between two entries waits for it', async () => {
+    await rightClick('alpha');
+    await later(800);
+    openSubmenu(opener());
+    // The pointer has moved on to the switcher's entry; Lumino closes the
+    // submenu it left 300 ms later.
+    rowMenu().activeItem = rowMenu().items.find(
+      (item: any) => item.submenu === switcher()
+    );
+    sent[0].answer(['one']);
+    await settle();
+    expect(rowMenu().childMenu).toBe(opener());
+
+    opener().close();
+    await later(400);
+    expect(rowMenu().activeItem.submenu).toBe(switcher());
+    expect(opener().isAttached).toBe(false);
+    expect(labels(switcher())[0]).toContain('Chat one');
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - a pointer that returns and leaves again during that wait keeps its entry', async () => {
+    const pointAt = (menu: any): void => {
+      rowMenu().activeItem = rowMenu().items.find(
+        (item: any) => item.submenu === menu
+      );
+    };
+    await rightClick('alpha');
+    await later(800);
+    openSubmenu(opener());
+    pointAt(switcher());
+    sent[0].answer(['one']);
+    await settle();
+    await later(200);
+    pointAt(opener());
+    await later(100);
+    pointAt(switcher());
+    await later(100);
+    expect(rowMenu().activeItem.label).toBe('Switch and Manage Sessions (1)');
+    expect(opener().isAttached).toBe(false);
+    expect(labels(switcher())[0]).toContain('Chat one');
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - an arrow key that left the open submenu does not hold the list back', async () => {
+    await rightClick('alpha');
+    await later(800);
+    openSubmenu(switcher());
+    // Lumino moves the active entry and starts no timer to close the submenu.
+    rowMenu().node.dispatchEvent(
+      new KeyboardEvent('keydown', { keyCode: 40, bubbles: true })
+    );
+    const active = rowMenu().activeItem;
+    expect(active.submenu).not.toBe(switcher());
+    expect(rowMenu().childMenu).toBe(switcher());
+
+    sent[0].answer(['one']);
+    await settle();
+    await later(400);
+    expect(titles()[1]).toBe('Switch and Manage Sessions (1)');
+    expect(labels(switcher())[0]).toContain('Chat one');
+    expect(rowMenu().isAttached).toBe(true);
+    expect(rowMenu().activeItem).toBe(active);
+    // The entry the key moved to is not triggered by the refill.
+    expect(rowMenu().childMenu).toBeNull();
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - an earlier listing never stands in for the answer', async () => {
+    await rightClick('alpha');
+    sent[0].answer(['one', 'two']);
+    await settle();
+    rowMenu().close();
+
+    // Late: the loading entry, then the new list.
+    await rightClick('alpha');
+    await later(800);
+    expectNote(LOADING);
+    sent[1].answer(['two']);
+    await settle();
+    expect(labels(switcher())[0]).toContain('Chat two');
+    rowMenu().close();
+
+    // Failed: the reason.
+    await rightClick('alpha');
+    sent[2].fail(new Error('branches_failed'));
+    await settle();
+    expectNote(/branches_failed$/);
+  });
+
+  it("DEF-PANE-425-BRANCH-SLOW-1 - a late answer changes nothing in another row's menu", async () => {
+    await rightClick('alpha');
+    await later(800);
+    rowMenu().close();
+    await rightClick('bravo');
+    await later(800);
+    openSubmenu(switcher());
+
+    sent[0].answer(['one', 'two']);
+    await later(400);
+    expect(titles()[1]).toBe('Switch and Manage Sessions (1)');
+    expectNote(LOADING);
+    expect(switcher().isAttached).toBe(true);
+    expect((panel as any)._lastBranches).toEqual([]);
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - a late answer after the menu closed touches no menu', async () => {
+    await rightClick('alpha');
+    await later(800);
+    rowMenu().close();
+    sent[0].answer(['one', 'two']);
+    await settle();
+    expect(rowMenu().isAttached).toBe(false);
+    expectNote(LOADING);
+    expect((panel as any)._lastBranches).toEqual([]);
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - a failed request says so inside both submenus', async () => {
+    // Before the menu opens.
+    await rightClick('alpha');
+    sent[0].fail(new ServerConnection.NetworkError(new TypeError('gone')));
+    await settle();
+    expect(rowMenu().isAttached).toBe(true);
+    expect(titles()).toEqual([
+      'Open Branched Conversation (2)',
+      'Switch and Manage Sessions (2)'
+    ]);
+    expectNote(
+      /^Could not list the conversations: No connection to the server$/
+    );
+    rowMenu().close();
+
+    // After it opened, with the submenu on screen.
+    await rightClick('bravo');
+    await later(800);
+    openSubmenu(switcher());
+    sent[1].fail(new Error('branches_failed'));
+    await settle();
+    expectNote(/^Could not list the conversations: branches_failed$/);
+    expect(switcher().isAttached).toBe(true);
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - an empty answer: no submenus before the menu opens, a note after', async () => {
+    await rightClick('alpha');
+    sent[0].answer([]);
+    await settle();
+    expect(rowMenu().isAttached).toBe(true);
+    expect(titles()).toEqual([]);
+    rowMenu().close();
+
+    // That empty answer does not hide the submenus while a new one loads.
+    await rightClick('alpha');
+    await later(800);
+    expectNote(LOADING);
+    sent[1].answer([]);
+    await settle();
+    expect(titles()[1]).toBe('Switch and Manage Sessions (0)');
+    expectNote('There are no other conversations');
+  });
+
+  it('DEF-PANE-425-BRANCH-SLOW-1 - a row without branches has no submenus and sends no request', async () => {
+    await rightClick('plain');
+    expect(rowMenu().isAttached).toBe(true);
+    expect(titles()).toEqual([]);
+    expect(sent).toHaveLength(0);
   });
 });

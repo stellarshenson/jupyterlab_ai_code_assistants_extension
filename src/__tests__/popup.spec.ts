@@ -4,16 +4,8 @@
  * control that selects - one meaning per click (DEF-PANE-209).
  */
 
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
-
 import { Dialog } from '@jupyterlab/apputils';
+import { nullTranslator } from '@jupyterlab/translation';
 
 import { showManageSessionsPopup } from '../core/popup';
 import { IBranch } from '../core/types';
@@ -34,6 +26,7 @@ let deleteToTrash = true;
 
 function open(mode: 'switch' | 'open' = 'switch'): void {
   showManageSessionsPopup({
+    trans: nullTranslator.load('jupyterlab_ai_code_assistants_extension'),
     mode,
     branches: [branch(FIRST, 'first'), branch(SECOND, 'second')],
     current: 'session-00000000-0000-4000-8000-000000000000',
@@ -41,11 +34,13 @@ function open(mode: 'switch' | 'open' = 'switch'): void {
     deleteToTrash,
     branchName: b => b.label,
     formatTime: () => 'now',
+    branchBadge: () => null,
     openTitle: () => 'Open',
     onSwitch,
     onOpen,
     onDelete,
-    onRefetch: jest.fn(async () => [])
+    onRefetch: jest.fn(async () => []),
+    onSync: () => undefined
   });
 }
 

@@ -1,6 +1,11 @@
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import {
+  openPanelTab,
+  openRowMenu,
+  panelId,
+  waitForApplication
+} from './shared';
 
 /**
  * Rendered proof for the panel's horizontal layout (ACC-PANE-182,
@@ -11,7 +16,6 @@ import { openPanelTab, panelId, waitForApplication } from './shared';
 test.use({ autoGoto: false, waitForApplication });
 
 const PANEL = `#${panelId('claude')}`;
-const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 // All, not Recent: Recent is drawn only past the recent limit, and the
 // fixture seeds fewer projects than that.
 const ALL = `${PANEL} .jp-AiAssistantsPanel-section[data-section='all']`;
@@ -32,14 +36,7 @@ const ROW_RIGHT_INSET = 10;
 const STARRED = ['branchy', 'renamable'];
 
 async function toggleFavourite(page: any, rowText: string, item: string) {
-  const row = page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', { hasText: rowText })
-    .first();
-  await expect(row).toBeVisible({ timeout: 15000 });
-  await row.click({ button: 'right' });
-  const menu = page.locator(MENU);
-  await expect(menu).toBeVisible();
+  const menu = await openRowMenu(page, rowText);
   await menu.locator('.lm-Menu-item', { hasText: item }).first().click();
 }
 

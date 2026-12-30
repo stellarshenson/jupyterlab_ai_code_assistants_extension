@@ -285,8 +285,6 @@ def _threads_from_db(codex_root: Path) -> list[dict] | None:
             "name": rec.get("name") if isinstance(rec.get("name"), str) else None,
             "preview": rec.get("preview") or "",
             "first_user_message": rec.get("first_user_message") or "",
-            "created_ms": created_ms,
-            "updated_ms": updated_ms,
             "recency_ms": recency_ms,
             "git_branch": rec.get("git_branch"),
             "model": rec.get("model"),
@@ -378,8 +376,6 @@ def _threads_from_rollouts(codex_root: Path) -> list[dict]:
             "name": None,
             "preview": "",
             "first_user_message": "",
-            "created_ms": 0,
-            "updated_ms": mtime_ms,
             "recency_ms": mtime_ms,
             "git_branch": None,
             "model": None,
@@ -481,8 +477,6 @@ def live_cwds() -> set[str]:
 class CodexStore(SessionStore):
     """Codex's thread index, behind the shared session-store contract."""
 
-    comm_name = CODEX_COMM
-
     def owns_pid(self, pid: int) -> bool:
         return _is_codex_cli(pid)
 
@@ -535,14 +529,8 @@ class CodexStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per project (distinct thread cwd), newest activity first.
-
-        ``root_dir`` is ignored: Codex records an absolute cwd per thread and a
-        user's projects routinely sit outside whatever directory Jupyter happens
-        to serve, so scoping the listing to it would hide rows the panel can
-        still open a terminal in.
-        """
+    def list_sessions(self) -> list[dict]:
+        """One row per project (distinct thread cwd), newest activity first."""
         by_cwd: dict[str, list[dict]] = {}
         for thread in list_threads(codex_home()):
             if thread["archived"] or thread["source"] == "sub_agent":
@@ -619,12 +607,6 @@ class CodexStore(SessionStore):
             "total": len(threads),
             "branches": branches,
         }
-
-    def resolve_current(self, encoded_path: str) -> str | None:
-        threads = self._project_threads(encoded_path)
-        if not threads:
-            return None
-        return self._resolve_project_current(encoded_path, threads)["id"]
 
     def switch(self, encoded_path: str, session_id: str) -> dict | None:
         """Validate that ``session_id`` can be switched to.
@@ -908,7 +890,7 @@ class CodexStore(SessionStore):
         up running, so fork argvs yield None. A cmdline with no resume id is a
         brand-new session (None).
         """
-        args = [p.decode("utf-8", "replace") for p in cmdline.split(b"\x00") if p]
+        args = cmdline_args(cmdline)
         try:
             at = args.index("resume")
         except ValueError:

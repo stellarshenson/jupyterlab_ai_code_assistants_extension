@@ -3,15 +3,16 @@ import * as path from 'path';
 
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import {
+  branchRow,
+  openPanelTab,
+  row,
+  shotPath,
+  waitForApplication
+} from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
 
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
-const PANEL = `#${panelId('claude')}`;
-const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const ROUTES = '/jupyterlab-ai-code-assistants-extension/providers/claude/';
 const WARNING = 'That conversation could not be made the current one.';
 /** Where Claude keeps `sessions/<pid>.json`, the record the store reads to
@@ -75,6 +76,7 @@ test('a branch made while its source runs in a terminal becomes the current conv
   const branched = page.waitForResponse(isPost('branch'));
   const switched = page.waitForResponse(isPost('switch'));
   await branchRow(page, 'Branch current');
+  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
   const fork = (await (await branched).json()).session_id;
   const answer = await (await switched).json();
 
@@ -102,18 +104,6 @@ function isPost(route: string) {
   return (response: any) =>
     response.url().includes(ROUTES + route) &&
     response.request().method() === 'POST';
-}
-
-/** The row whose name line reads exactly `name`. */
-function row(page: any, name: string) {
-  return page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', {
-      has: page.locator('.jp-AiAssistantsPanel-nameText', {
-        hasText: new RegExp(`^${name}$`)
-      })
-    })
-    .first();
 }
 
 /** The fixture project's row off the listing route the panel itself reads. */
@@ -151,34 +141,4 @@ async function stubPid(sessionId: string | undefined): Promise<number> {
     )
     .toBeGreaterThan(0);
   return pid;
-}
-
-/** Branch the named row through its context menu: the flat item when a
- * launch mode is in force, else the "Normal" entry of the submenu. Claude's
- * branch asks for no name, so no dialog renders. */
-async function branchRow(page: any, name: string) {
-  const target = row(page, name);
-  await expect(target).toBeVisible({ timeout: 15000 });
-  await target.click({ button: 'right' });
-
-  const menu = page.locator(MENU).first();
-  await expect(menu).toBeVisible({ timeout: 15000 });
-  const flat = menu.locator('.lm-Menu-item[data-type="command"]', {
-    hasText: /^Branch Session$/
-  });
-  if (await flat.count()) {
-    await flat.click();
-  } else {
-    await menu
-      .locator('.lm-Menu-itemLabel', { hasText: /^Branch Session$/ })
-      .hover();
-    const item = page
-      .locator('.lm-Menu')
-      .last()
-      .locator('.lm-Menu-item[data-type="command"]', { hasText: /^Normal$/ });
-    await expect(item).toBeVisible({ timeout: 10000 });
-    await item.click();
-  }
-
-  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
 }

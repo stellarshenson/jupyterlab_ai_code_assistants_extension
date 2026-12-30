@@ -382,9 +382,9 @@
    siblings that survive truncation. Ellipsising the whole name span clipped
    the branch count and the "bg" chip away entirely on a long project name at
    sidebar width - measured with the badge box at x=1083 against a clip edge at
-   x=913 - so the row lost the one marker saying a click JOINS a running worker
-   (DEF-41). The Manage Sessions popup's branch rows carry the same structure,
-   for the same reason. */
+   x=913 - so the row lost the one marker saying a click stops the running
+   agent and resumes the conversation (DEF-41). The Manage Sessions popup's
+   branch rows carry the same structure, for the same reason. */
 .jp-AiAssistantsPanel-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -525,20 +525,16 @@ body[data-jp-theme-light='true']
   fill: var(--jp-brand-color1);
 }
 
-.jp-AiAssistantsPanel-dotPlaceholder {
-  background-color: transparent;
-}
-
 /* Branch icon plus conversation count, hugging the name text on the name span's
-   flex line (not flexed to the row edge). Also the Manage Sessions popup's bare
-   fork marker - see the `.branchLabel >` override further down, twin of the
-   `.name >` one below.
+   flex line - never shrunk, never clipped (DEF-41). Also the Manage Sessions
+   popup's bare fork marker.
    line-height must be its own, not the row's 24px: an inline-flex box whose
    text item inherits 24px becomes 24px tall, which grows the name span past the
    fixed row height - the last row of a list overflows it by 1px and classic-
    scrollbar platforms paint a full arrow-button scrollbar on a list that
    visually fits. Same value as the bg badge below. */
 .jp-AiAssistantsPanel-branchBadge {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -546,7 +542,6 @@ body[data-jp-theme-light='true']
   color: var(--jp-ui-font-color2);
   font-size: var(--jp-ui-font-size0);
   line-height: 1.3;
-  vertical-align: middle;
 }
 
 .jp-AiAssistantsPanel-branchBadgeIcon {
@@ -560,9 +555,10 @@ body[data-jp-theme-light='true']
 }
 
 /* "bg" marker: this row's conversation belongs to a live background agent, so
-   a click joins the running agent instead of resuming. Quiet outlined chip - an
-   identity hint, not an alarm. */
+   a click stops the running agent and resumes the conversation. Quiet
+   outlined chip - an identity hint, not an alarm. */
 .jp-AiAssistantsPanel-bgBadge {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   margin-left: 6px;
@@ -572,14 +568,6 @@ body[data-jp-theme-light='true']
   color: var(--jp-ui-font-color2);
   font-size: var(--jp-ui-font-size0);
   line-height: 1.3;
-  vertical-align: middle;
-}
-
-/* Both badges are flex items on the name line - never shrunk, never clipped
-   (DEF-41). Twin of the `.branchLabel >` override in the popup below. */
-.jp-AiAssistantsPanel-name > .jp-AiAssistantsPanel-branchBadge,
-.jp-AiAssistantsPanel-name > .jp-AiAssistantsPanel-bgBadge {
-  flex: 0 0 auto;
 }
 
 .jp-AiAssistantsPanel-favStar {
@@ -644,7 +632,8 @@ body[data-jp-theme-light='true']
   background: color-mix(in srgb, var(--jp-layout-color1) 65%, transparent);
 }
 
-.jp-AiAssistantsPanel-loadingSpinner {
+.jp-AiAssistantsPanel-loadingSpinner,
+.jp-AiAssistantsPanel-launchSpinner {
   width: 24px;
   height: 24px;
   border-width: 3px;
@@ -688,12 +677,6 @@ body[data-jp-theme-light='true']
   align-items: center;
   justify-content: center;
   padding: 8px 0;
-}
-
-.jp-AiAssistantsPanel-launchSpinner {
-  width: 24px;
-  height: 24px;
-  border-width: 3px;
 }
 
 /* A focus rim on a button of this extension's dialogs only when the focus
@@ -1002,11 +985,6 @@ body[data-jp-theme-light='true']
   white-space: nowrap;
 }
 
-.jp-AiAssistantsPanel-branchLabel > .jp-AiAssistantsPanel-bgBadge,
-.jp-AiAssistantsPanel-branchLabel > .jp-AiAssistantsPanel-branchBadge {
-  flex: 0 0 auto;
-}
-
 /* Copy id - design-language action icon: wireframe by default, hovers to a
    surface tint. Square 24px hit target keeps it aligned in the row. */
 .jp-AiAssistantsPanel-branchCopy {
@@ -1082,10 +1060,6 @@ body[data-jp-theme-light='true']
   background: var(--aica-surface-hover);
   border-left: 3px solid var(--jp-brand-color1);
   padding-left: 7px;
-}
-
-.jp-AiAssistantsPanel-branchRow.jp-mod-current:hover {
-  background: var(--aica-surface-hover);
 }
 
 /* The current row's select cell is an empty alignment spacer - no pointer. */

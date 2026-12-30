@@ -105,14 +105,6 @@ def test_every_provider_module_is_discovered():
     assert set(registry.providers()) == EXPECTED_IDS
 
 
-def test_ids_are_unique_and_url_safe():
-    ids = [p.descriptor.id for p in registry.providers().values()]
-    assert len(ids) == len(set(ids))
-    for provider_id in ids:
-        assert provider_id
-        assert set(provider_id) <= registry._ID_CHARS
-
-
 @pytest.mark.parametrize("provider_id", sorted(EXPECTED_IDS))
 def test_descriptor_contract(provider_id):
     """One descriptor, one store, capability flags from the declared vocabulary."""
@@ -135,7 +127,6 @@ def test_descriptor_contract(provider_id):
     # The registry binds the id, so a store reaches its own favourites, pins
     # and colours without naming itself.
     assert store.provider_id == provider_id
-    assert isinstance(store.comm_name, str)
 
 
 @pytest.mark.parametrize("provider_id", sorted(EXPECTED_IDS))

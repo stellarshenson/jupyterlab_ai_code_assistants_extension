@@ -109,19 +109,6 @@ describe('ProviderRegistry', () => {
     );
   });
 
-  it('ignores a module with no descriptor id, and warns once', () => {
-    const warn = jest
-      .spyOn(console, 'warn')
-      .mockImplementation(() => undefined);
-    const registry = new ProviderRegistry([
-      { descriptor: undefined } as unknown as IProviderModule,
-      stub('alpha')
-    ]);
-    expect(registry.ids).toEqual(['alpha']);
-    expect(warn).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
-  });
-
   it('answers null for an id it does not know', () => {
     const registry = new ProviderRegistry([stub('alpha')]);
     expect(registry.has('alpha')).toBe(true);

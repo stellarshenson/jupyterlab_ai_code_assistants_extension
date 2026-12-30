@@ -1,10 +1,10 @@
-import * as path from 'path';
-
 import { expect, test } from '@jupyterlab/galata';
 
 import {
+  currentTerminalName,
   openPanelTab,
   panelId,
+  shotPath,
   terminalCount,
   waitForApplication
 } from './shared';
@@ -21,9 +21,6 @@ const ROUTE = '/jupyterlab-ai-code-assistants-extension/providers/codex';
 const SESSIONS = `${ROUTE}/sessions`;
 const LAUNCH = `${ROUTE}/launch`;
 const PROBE = `${ROUTE}/terminal/`;
-
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
 /**
  * The Codex half of the duplicate-terminal defect (DEF-PROV-300): clicking a
@@ -159,18 +156,6 @@ test('a Codex row whose conversation is already open is focused, not opened twic
 
   await page.screenshot({ path: shotPath('codex-row-reuse') });
 });
-
-/** The terminal name of the current main-area widget, or null when the
- * current widget is not a terminal. */
-async function currentTerminalName(page: any): Promise<string | null> {
-  return page.evaluate(() => {
-    const widget: any = (window as any).jupyterapp.shell.currentWidget;
-    if (!widget || !widget.node.querySelector('.jp-Terminal')) {
-      return null;
-    }
-    return widget.content?.session?.name ?? null;
-  });
-}
 
 /** Bring a Launcher tab to the front without disposing anything, so the
  * terminal widget stays open underneath with the panel's microcache entry for

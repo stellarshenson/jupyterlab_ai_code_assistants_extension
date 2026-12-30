@@ -8,7 +8,9 @@
  * fails loudly instead of quietly weakening an assertion.
  */
 
-import { galata } from '@jupyterlab/galata';
+import * as path from 'path';
+
+import { expect, galata, test } from '@jupyterlab/galata';
 
 /** Providers whose stub binary is on PATH, so a panel is expected. In the
  * server's roster order, which is alphabetical by id. */
@@ -125,6 +127,23 @@ export async function openPanelTab(
   });
 }
 
+/** Save one of this extension's settings through the settings registry. */
+export async function saveSetting(
+  page: any,
+  key: string,
+  value: unknown
+): Promise<void> {
+  await page.evaluate(
+    async (args: { pluginId: string; key: string; value: unknown }) => {
+      const registry = await (window as any).galata.getPlugin(
+        '@jupyterlab/apputils-extension:settings'
+      );
+      await registry.set(args.pluginId, args.key, args.value);
+    },
+    { pluginId: PLUGIN_ID, key, value }
+  );
+}
+
 /**
  * Turn one provider on or off the way a user does - through the settings
  * registry - so the extension's own `settings.changed` path is what docks or
@@ -135,19 +154,7 @@ export async function setProviderEnabled(
   providerId: string,
   enabled: boolean
 ): Promise<void> {
-  await page.evaluate(
-    async (args: { pluginId: string; key: string; value: boolean }) => {
-      const registry = await (window as any).galata.getPlugin(
-        '@jupyterlab/apputils-extension:settings'
-      );
-      await registry.set(args.pluginId, args.key, args.value);
-    },
-    {
-      pluginId: PLUGIN_ID,
-      key: `providers.${providerId}.enabled`,
-      value: enabled
-    }
-  );
+  await saveSetting(page, `providers.${providerId}.enabled`, enabled);
 }
 
 /** The server's provider roster: which assistants it knows and which of their
@@ -188,4 +195,101 @@ export async function shutdownTerminals(page: any): Promise<void> {
   for (const { name } of running) {
     await page.request.delete(`/api/terminals/${name}`);
   }
+}
+
+/** Screenshots land beside the run's other artefacts, in the port-keyed
+ * `test-results/<port>` the config already owns and sweeps. */
+export const shotPath = (name: string): string =>
+  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
+
+/** The terminal name of the current main-area widget, or null when the
+ * current widget is not a terminal. */
+export async function currentTerminalName(page: any): Promise<string | null> {
+  return page.evaluate(() => {
+    const widget: any = (window as any).jupyterapp.shell.currentWidget;
+    if (!widget || !widget.node.querySelector('.jp-Terminal')) {
+      return null;
+    }
+    return widget.content?.session?.name ?? null;
+  });
+}
+
+/**
+ * Empty the main area and hand back the Launcher JupyterLab opens in its
+ * place.
+ *
+ * Deliberately not `launcher:create`: the launcher-extension re-runs that
+ * command itself whenever the main area empties, so disposing everything
+ * yields exactly one Launcher, and it is the application's own - with the file
+ * browser's path as its `cwd`, which is the value a tile click carries.
+ */
+export async function resetToLauncher(page: any): Promise<void> {
+  await page.evaluate(() => {
+    const app = (window as any).jupyterapp;
+    for (const widget of Array.from(app.shell.widgets('main')) as any[]) {
+      widget.dispose();
+    }
+  });
+  await page.locator('.jp-Launcher').waitFor({ state: 'visible' });
+}
+
+/** The Claude panel's row whose name LINE reads exactly `name`. The name node
+ * carries the name alone - badges are siblings - and the anchor keeps "Native
+ * branch" from also selecting "Native branch_2". */
+export function row(page: any, name: string) {
+  return page
+    .locator(`#${panelId('claude')}`)
+    .locator('.jp-AiAssistantsPanel-row', {
+      has: page.locator('.jp-AiAssistantsPanel-nameText', {
+        hasText: new RegExp(`^${name}$`)
+      })
+    })
+    .first();
+}
+
+/** Right-click a panel row by the text it carries and return its context
+ * menu. */
+export async function openRowMenu(page: any, rowText: string) {
+  const target = page
+    .locator(`#${panelId('claude')}`)
+    .locator('.jp-AiAssistantsPanel-row', { hasText: rowText })
+    .first();
+  await expect(target).toBeVisible({ timeout: 15000 });
+  await target.click({ button: 'right' });
+  const menu = page.locator('.lm-Menu.jp-AiAssistantsContextMenu').first();
+  await expect(menu).toBeVisible({ timeout: 15000 });
+  return menu;
+}
+
+/** Click Branch Session on the named Claude row.
+ *
+ * The branch item has two positions. Claude renders one launch mode (`Skip
+ * Permissions`), so the item normally sits in the "Branch Session" submenu,
+ * where the parent's title names the verb and the item names the mode - with
+ * no mode in force, "Normal". A mode left on in settings is applied to the
+ * plain item too, which suppresses the variant and flattens the item to the
+ * top level wearing the full title; both layouts are handled. */
+export async function branchRow(page: any, name: string): Promise<void> {
+  const target = row(page, name);
+  await expect(target).toBeVisible({ timeout: 15000 });
+  await target.click({ button: 'right' });
+
+  const menu = page.locator('.lm-Menu.jp-AiAssistantsContextMenu').first();
+  await expect(menu).toBeVisible({ timeout: 15000 });
+  const flat = menu.locator('.lm-Menu-item[data-type="command"]', {
+    hasText: /^Branch Session$/
+  });
+  if (await flat.count()) {
+    await flat.click();
+    return;
+  }
+  await menu
+    .locator('.lm-Menu-itemLabel', { hasText: /^Branch Session$/ })
+    .hover();
+  const item = page
+    .locator('.lm-Menu')
+    .last()
+    .locator('.lm-Menu-item[data-type="command"]', { hasText: /^Normal$/ });
+  await expect(item).toBeVisible({ timeout: 10000 });
+  await item.click();
 }

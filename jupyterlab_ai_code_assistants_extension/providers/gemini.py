@@ -65,12 +65,14 @@ from ..core.store import (
     cmdline_args,
     dispose_path,
     flag_value,
+    fork_name,
     is_safe_segment,
     load_json,
     mtime_ms,
     now_iso_z,
     process_cmdline,
     process_comm,
+    replace_keeping_mtime,
 )
 
 
@@ -372,18 +374,23 @@ def _restamp(text: str, stamp: Callable[[dict], bool]) -> str | None:
     A chat file is either one JSON object or one record per line, and the
     metadata is re-sent in ``$set`` updates as a conversation grows - so
     stamping the head record alone would leave a later line restoring what was
-    just changed. ``stamp`` mutates one record in place and answers whether it
-    carried the conversation id; message records are copied through untouched.
+    just changed. ``stamp`` mutates one record's metadata in place - its ``$set``
+    update where it has one - and answers whether that carried the conversation
+    id; message records are copied through untouched.
 
     None when no record carried an id, which means the file is not a
     conversation and must not be rewritten as one.
     """
+
+    def payload(record: dict) -> dict:
+        return record["$set"] if isinstance(record.get("$set"), dict) else record
+
     try:
         parsed = json.loads(text)
     except ValueError:
         parsed = None
     if isinstance(parsed, dict) and isinstance(parsed.get("sessionId"), str):
-        stamp(parsed)
+        stamp(payload(parsed))
         return json.dumps(parsed, separators=(",", ":"), ensure_ascii=False)
 
     stamped = False
@@ -402,7 +409,7 @@ def _restamp(text: str, stamp: Callable[[dict], bool]) -> str | None:
             # copy it through rather than dropping a turn of the conversation.
             lines.append(line)
             continue
-        if isinstance(record, dict) and stamp(record):
+        if isinstance(record, dict) and stamp(payload(record)):
             stamped = True
         lines.append(json.dumps(record, separators=(",", ":"), ensure_ascii=False))
     if not stamped:
@@ -418,9 +425,7 @@ def stamp_fork(text: str, new_id: str, name: str) -> str | None:
     """
     now = now_iso_z()
 
-    def stamp(record: dict) -> bool:
-        update = record.get("$set")
-        payload = update if isinstance(update, dict) else record
+    def stamp(payload: dict) -> bool:
         carries_id = "sessionId" in payload
         if carries_id:
             payload["sessionId"] = new_id
@@ -444,9 +449,7 @@ def stamp_project(text: str, project_hash: str) -> str | None:
     on every later turn.
     """
 
-    def stamp(record: dict) -> bool:
-        update = record.get("$set")
-        payload = update if isinstance(update, dict) else record
+    def stamp(payload: dict) -> bool:
         carries_id = "sessionId" in payload
         if carries_id or "projectHash" in payload:
             payload["projectHash"] = project_hash
@@ -468,9 +471,7 @@ def stamp_summary(text: str, name: str) -> str | None:
     a listing the CLI sorts by that field.
     """
 
-    def stamp(record: dict) -> bool:
-        update = record.get("$set")
-        payload = update if isinstance(update, dict) else record
+    def stamp(payload: dict) -> bool:
         carries_id = "sessionId" in payload
         if carries_id or "summary" in payload:
             payload["summary"] = name
@@ -481,21 +482,6 @@ def stamp_summary(text: str, name: str) -> str | None:
 
 class GeminiStore(SessionStore):
     """One project registry, one file per conversation."""
-
-    # Gemini ships as a Node script, so the pty's own process is node: the
-    # binary on PATH is a symlink to ``gemini.js`` behind a ``#!/usr/bin/env
-    # node`` shebang. Node names its main thread, which is what ``/proc/<pid>/
-    # comm`` reports - and EVERY node process on the machine reports the same
-    # thing, which is why ``owns_pid`` below confirms the argv as well.
-    #
-    # Only a candidacy marker here, never an equality test: what Node writes
-    # to ``comm`` CHANGED between releases - ``MainThread`` up to Node 24,
-    # ``node-MainThread`` from 26 - and the shebang resolves against the
-    # Jupyter server's PATH, not the author's. Matching one spelling exactly
-    # made every Gemini terminal unidentifiable on the Node versions the CLI
-    # actually supports (``engines: >=20``), which costs duplicate terminals
-    # and untinted tabs, silently. ``owns_pid`` accepts the set below.
-    comm_name = "node-MainThread"
 
     @property
     def root(self) -> Path:
@@ -613,14 +599,9 @@ class GeminiStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per registered project, newest first.
-
-        ``root_dir`` is ignored: Gemini's registry is the authority on which
-        projects exist, and a project outside the served root is still a
-        conversation the user may want to resume. An absent ``~/.gemini`` and an
-        empty registry both yield an empty listing.
-        """
+    def list_sessions(self) -> list[dict]:
+        """One row per registered project, newest first; none for an absent
+        ``~/.gemini`` or an empty registry."""
         root = self.root
         projects = load_marker_projects(root)
         # The registry wins on a conflict: it is what the CLI itself consults
@@ -707,13 +688,6 @@ class GeminiStore(SessionStore):
             "branches": branches,
         }
 
-    def resolve_current(self, encoded_path: str) -> str | None:
-        chats_dir = self._chats_dir(encoded_path)
-        if chats_dir is None:
-            return None
-        current = self._pick_current(self._pin(encoded_path), self._chats(chats_dir))
-        return current[1]["session_id"] if current else None
-
     def switch(self, encoded_path: str, session_id: str) -> dict | None:
         """Validate ``session_id`` and stamp its chat file's mtime.
 
@@ -789,20 +763,14 @@ class GeminiStore(SessionStore):
         current = self._pick_current(self._pin(encoded_path), chats)
         keep = current[1]["session_id"] if current else None
         by_id = {meta["session_id"]: path for path, meta in chats}
-        removed: list[str] = []
-        for session_id in session_ids:
-            if session_id == keep:
-                continue
-            path = by_id.get(session_id)
-            if path is None:
-                continue
-            try:
-                dispose_path(path, to_trash)
-            except OSError as err:
-                _log.warning("gemini could not dispose of %s: %s", session_id, err)
-                continue
-            removed.append(session_id)
-        return removed
+        return self.dispose_each(
+            {
+                sid: by_id[sid]
+                for sid in session_ids
+                if sid in by_id and sid != keep
+            },
+            to_trash,
+        )
 
     def fork(
         self, encoded_path: str, session_id: str, name: str | None = None
@@ -825,8 +793,6 @@ class GeminiStore(SessionStore):
         """
         if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
             return None
-        if name is not None and not isinstance(name, str):
-            return None
         chats_dir = self._chats_dir(encoded_path)
         if chats_dir is None:
             return None
@@ -836,18 +802,14 @@ class GeminiStore(SessionStore):
         meta = read_chat_meta(src) or {}
 
         new_id = str(uuid.uuid4())
-        old_name = meta.get("summary") or session_id[:8]
-        if isinstance(name, str) and name.strip():
-            fork_name = name.strip()
-        else:
-            fork_name = f"Fork of {old_name}"
+        title = fork_name(name, meta.get("summary") or session_id[:8])
         # The CLI's own shape - prefix, minute-resolution stamp, the first eight
         # characters of the id - because that is what its delete and resume
         # paths match on.
         dst = chats_dir / f"{CHAT_FILE_PREFIX}{_fork_stamp()}-{new_id[:8]}{src.suffix}"
         try:
             content = stamp_fork(
-                src.read_text(encoding="utf-8", errors="replace"), new_id, fork_name
+                src.read_text(encoding="utf-8", errors="replace"), new_id, title
             )
             if content is None:
                 return None
@@ -889,33 +851,18 @@ class GeminiStore(SessionStore):
         if src is None:
             return None
         try:
-            before = src.stat()
-        except OSError as err:
-            _log.warning("gemini could not rename %s: %s", session_id, err)
-            return None
-        tmp = src.with_name(f"{src.name}.rename")
-        try:
             content = stamp_summary(
                 src.read_text(encoding="utf-8", errors="replace"), name
             )
             if content is None:
                 return None
-            with tmp.open("w", encoding="utf-8") as fh:
-                fh.write(content)
-            # On the temporary file, before it becomes the conversation: a
-            # failed utime leaves the original exactly as it was.
-            os.utime(tmp, (before.st_atime, before.st_mtime))
-            os.replace(tmp, src)
+            replace_keeping_mtime(src, content.encode("utf-8"))
             # The restored mtime is what makes this necessary: with the size
             # unchanged too, the memo's key is the pre-rename key and it would
             # go on serving the old summary.
             _meta_memo.drop(src)
         except (OSError, UnicodeEncodeError) as err:
             _log.warning("gemini could not rename %s: %s", session_id, err)
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
             return None
         return name
 

@@ -6,9 +6,12 @@ import { expect, test } from '@jupyterlab/galata';
 import {
   ABSENT,
   AVAILABLE,
+  currentTerminalName,
   fetchStatus,
   panelId,
+  resetToLauncher,
   setProviderEnabled,
+  shotPath,
   terminalCount,
   waitForApplication
 } from './shared';
@@ -29,18 +32,7 @@ import {
  * route -> pty -> JupyterLab terminal widget, and the extension's own terminal
  * probe is then asked what that pty is running.
  */
-/**
- * `terminals: null` turns OFF Galata's mock of the terminals API, and the
- * click-through tests cannot run without it. The mock answers an in-page
- * `GET /api/terminals` from a map it fills only from POSTs it saw to
- * `/api/terminals` itself - so a terminal born through a custom route
- * (`basic-terminal:launch` posts to the sibling's own endpoint) is invisible to
- * the page while being perfectly alive on the server. The sibling verifies its
- * new terminal is running before opening it, reads the mocked empty list, and
- * fails every launch with "exited before it could be displayed". The other
- * specs never hit this because the panel's launch path never lists terminals.
- */
-test.use({ autoGoto: false, waitForApplication, terminals: null });
+test.use({ autoGoto: false, waitForApplication });
 
 const CATEGORY = 'AI Assistants';
 /** Cards this extension contributed, in the Launcher's own render order. */
@@ -57,11 +49,6 @@ const SIBLING_COMMAND = 'basic-terminal:launch';
 const SIBLING_ROUTE = '/jupyterlab-basic-terminal-extension/launch-terminal';
 const PROBE_ROUTE = '/jupyterlab-ai-code-assistants-extension/providers';
 
-/** Screenshots land beside the run's other artefacts, in the port-keyed
- * `test-results/<port>` the config already owns and sweeps. */
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
 /** Labels of this extension's tiles, top to bottom. */
 async function tileLabels(page: any): Promise<string[]> {
   return page.locator(`${CARDS} .jp-LauncherCard-label p`).allTextContents();
@@ -70,25 +57,6 @@ async function tileLabels(page: any): Promise<string[]> {
 /** Section headers of the open Launcher, top to bottom. */
 async function sectionTitles(page: any): Promise<string[]> {
   return page.locator(SECTION_TITLE).allTextContents();
-}
-
-/**
- * Empty the main area and hand back the Launcher JupyterLab opens in its
- * place.
- *
- * Deliberately not `launcher:create`: the launcher-extension re-runs that
- * command itself whenever the main area empties, so disposing everything
- * yields exactly one Launcher, and it is the application's own - with the file
- * browser's path as its `cwd`, which is the value a tile click carries.
- */
-async function resetToLauncher(page: any): Promise<void> {
-  await page.evaluate(() => {
-    const app = (window as any).jupyterapp;
-    for (const widget of Array.from(app.shell.widgets('main')) as any[]) {
-      widget.dispose();
-    }
-  });
-  await page.locator('.jp-Launcher').waitFor({ state: 'visible' });
 }
 
 /**
@@ -108,18 +76,6 @@ async function addLauncher(page: any): Promise<void> {
 /** Click one provider's tile by its label. */
 async function clickTile(page: any, label: string): Promise<void> {
   await page.locator(CARDS).filter({ hasText: label }).first().click();
-}
-
-/** The terminal name of the current main-area widget, or null when the
- * current widget is not a terminal. */
-async function currentTerminalName(page: any): Promise<string | null> {
-  return page.evaluate(() => {
-    const widget: any = (window as any).jupyterapp.shell.currentWidget;
-    if (!widget || !widget.node.querySelector('.jp-Terminal')) {
-      return null;
-    }
-    return widget.content?.session?.name ?? null;
-  });
 }
 
 /** Ask the extension what a terminal is running, for one provider. */

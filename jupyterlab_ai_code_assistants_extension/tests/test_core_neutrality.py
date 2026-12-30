@@ -164,21 +164,9 @@ def test_the_name_list_is_the_registry_read_at_run_time():
         assert provider.descriptor.cli_binary in names
 
 
-def test_the_name_list_grows_with_the_roster():
-    """A sixth provider is covered without this file being edited."""
-
-    class _Descriptor:
-        id = "nimbus"
-        label = "Nimbus Code"
-        cli_binary = "nmb"
-        legacy = None
-
-    names = assistant_names([_Descriptor()])
-    assert "nimbus" in names
-    assert "nmb" in names
-
-
 def test_the_name_list_drops_the_words_that_name_the_category():
+    """A further provider is covered without this file being edited."""
+
     class _Descriptor:
         id = "nimbus"
         label = "Nimbus Code Assistant CLI"

@@ -56,9 +56,11 @@ from ..core.store import (
     cmdline_args,
     dispose_path,
     flag_value,
+    fork_name,
     is_safe_segment,
     process_cmdline,
     process_comm,
+    replace_keeping_mtime,
 )
 
 # A refused deletion is otherwise invisible: the count simply comes back short
@@ -272,12 +274,6 @@ def encode_log(text: str, compressed: bool) -> bytes:
 class DeepSeekStore(SessionStore):
     """One directory per project, one directory per conversation."""
 
-    # The harness is a Node script, so the pty's own process is node and its
-    # comm is whatever this Node release names its main thread - the same for
-    # every node process on the machine, which is why ``owns_pid`` confirms
-    # the argv as well.
-    comm_name = "node-MainThread"
-
     @property
     def root(self) -> Path:
         """Resolved at call time, not construction: the store is instantiated
@@ -365,14 +361,8 @@ class DeepSeekStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per project directory, newest first.
-
-        ``root_dir`` is ignored: the harness's store is the authority on which
-        projects exist, and a project outside the served root is still a
-        conversation the user may want to resume. An absent root yields an
-        empty listing.
-        """
+    def list_sessions(self) -> list[dict]:
+        """One row per project directory, newest first; none for an absent root."""
         # Read once for the whole listing, not once per project.
         pins = state.load_state(self.provider_id)["pins"]
         rows: list[dict] = []
@@ -430,13 +420,6 @@ class DeepSeekStore(SessionStore):
         ]
         branches.sort(key=lambda branch: branch["file_mtime"], reverse=True)
         return {"current": current_id, "total": len(sessions), "branches": branches}
-
-    def resolve_current(self, encoded_path: str) -> str | None:
-        project_dir = self._project_dir(encoded_path)
-        if project_dir is None:
-            return None
-        current = self._current(self._pin(encoded_path), self._sessions(project_dir))
-        return current[1]["session_id"] if current else None
 
     def switch(self, encoded_path: str, session_id: str) -> dict | None:
         """Validate ``session_id`` and stamp its log's mtime.
@@ -506,17 +489,14 @@ class DeepSeekStore(SessionStore):
         sessions = self._sessions(project_dir)
         current = self._current(self._pin(encoded_path), sessions)
         keep = current[1]["session_id"] if current else None
-        removed: list[str] = []
-        for session_id in session_ids:
-            if session_id == keep or session_id not in sessions:
-                continue
-            try:
-                dispose_path(project_dir / session_id, to_trash)
-            except OSError as err:
-                _log.warning("deepseek could not dispose of %s: %s", session_id, err)
-                continue
-            removed.append(session_id)
-        return removed
+        return self.dispose_each(
+            {
+                sid: project_dir / sid
+                for sid in session_ids
+                if sid in sessions and sid != keep
+            },
+            to_trash,
+        )
 
     def fork(
         self, encoded_path: str, session_id: str, name: str | None = None
@@ -532,8 +512,6 @@ class DeepSeekStore(SessionStore):
         """
         if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
             return None
-        if name is not None and not isinstance(name, str):
-            return None
         project_dir = self._project_dir(encoded_path)
         if project_dir is None:
             return None
@@ -546,11 +524,8 @@ class DeepSeekStore(SessionStore):
             return None
 
         new_id = f"session-{uuid.uuid4()}"
-        if isinstance(name, str) and name.strip():
-            fork_name = name.strip()
-        else:
-            fork_name = f"Fork of {meta['title'] or self.short_id(session_id)}"
-        content = stamp_fork(text, new_id, fork_name)
+        title = fork_name(name, meta["title"] or self.short_id(session_id))
+        content = stamp_fork(text, new_id, title)
         dst_dir = project_dir / new_id
         try:
             dst_dir.mkdir()
@@ -594,27 +569,15 @@ class DeepSeekStore(SessionStore):
         if content is None:
             return None
         try:
-            before = src.stat()
-        except OSError as err:
-            _log.warning("deepseek could not rename %s: %s", session_id, err)
-            return None
-        tmp = src.with_name(f"{src.name}.rename")
-        try:
-            tmp.write_bytes(encode_log(content, compressed=src.suffix == ".zstd"))
-            # On the temporary file, before it becomes the conversation: a
-            # failed utime leaves the original exactly as it was.
-            os.utime(tmp, (before.st_atime, before.st_mtime))
-            os.replace(tmp, src)
+            replace_keeping_mtime(
+                src, encode_log(content, compressed=src.suffix == ".zstd")
+            )
             # The restored mtime is what makes this necessary: with the size
             # unchanged too, the memo's key is the pre-rename key and it would
             # go on serving the old title.
             _meta_memo.drop(src)
         except OSError as err:
             _log.warning("deepseek could not rename %s: %s", session_id, err)
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
             return None
         return name
 

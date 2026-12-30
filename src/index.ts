@@ -405,7 +405,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
       }
       // A provider still named in saved settings but no longer registered is
       // inert. Warned once per id, not once per reconcile - this runs on every
-      // status poll, and a warning that repeats forever is noise.
+      // reconcile, and a warning that repeats forever is noise.
       for (const key of settings ? Object.keys(settings.composite) : []) {
         const match = /^providers\.([^.]+)\.enabled$/.exec(key);
         if (match && !registry.has(match[1]) && !warnedUnknown.has(match[1])) {

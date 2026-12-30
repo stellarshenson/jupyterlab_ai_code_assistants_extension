@@ -1,5 +1,3 @@
-import * as path from 'path';
-
 import { expect, test } from '@jupyterlab/galata';
 
 import {
@@ -7,6 +5,8 @@ import {
   PLUGIN_ID,
   openPanelTab,
   panelId,
+  saveSetting,
+  shotPath,
   waitForApplication
 } from './shared';
 
@@ -31,11 +31,6 @@ const SYNC = 'Sync File Browser';
 const TO_LEFT = 'Move Panel Left';
 const TO_RIGHT = 'Move Panel Right';
 
-/** Screenshots land beside the run's other artefacts, in the port-keyed
- * `test-results/<port>` the config already owns and sweeps. */
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
 /** The folder the file browser shows, read from its model. Galata's own
  * `getCurrentDirectory` opens the file browser tab first, which is the one
  * thing these tests must not do. */
@@ -58,22 +53,6 @@ async function savedSetting(page: any, key: string): Promise<unknown> {
       return (await registry.get(args.pluginId, args.key)).user;
     },
     { pluginId: PLUGIN_ID, key }
-  );
-}
-
-async function saveSetting(
-  page: any,
-  key: string,
-  value: unknown
-): Promise<void> {
-  await page.evaluate(
-    async (args: { pluginId: string; key: string; value: unknown }) => {
-      const registry = await (window as any).galata.getPlugin(
-        '@jupyterlab/apputils-extension:settings'
-      );
-      await registry.set(args.pluginId, args.key, args.value);
-    },
-    { pluginId: PLUGIN_ID, key, value }
   );
 }
 
@@ -172,7 +151,8 @@ test('ACC-SESS-190 - an Open Branched Conversation item moves the file browser t
   const entries = page
     .locator('.lm-Menu')
     .last()
-    .locator('.lm-Menu-item[data-type="command"]');
+    // Not the disabled entry that stands there until the listing arrives.
+    .locator('.lm-Menu-item[data-type="command"]:not(.lm-mod-disabled)');
   await expect(entries.first()).toBeVisible({ timeout: 10000 });
   expect(await browserFolder(page)).toBe('');
   await entries.first().click();

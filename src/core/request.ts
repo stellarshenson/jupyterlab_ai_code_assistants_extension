@@ -29,12 +29,10 @@ export const WINDOW_HEADER = 'X-AI-Assistants-Window';
  * it honestly: a project DELETE runs one CLI invocation per conversation
  * (that provider's `_dispose`, ~0.7s each measured, 30s each worst case), and
  * a sessions listing runs one `git` per project root capped at
- * `GIT_BRANCH_TIMEOUT_S = 2`. The `signal` hatch waives the ceiling for such a
- * caller, but no caller in `src/` passes one today - only `request.spec.ts`
- * exercises it. Measured, a project DELETE has to hold 86 conversations in one
- * project to breach at ~0.7s per CLI invocation, or 858 at ~70ms, and a
- * breach costs a spurious toast rather than data: the server thread runs to
- * completion and the retry is idempotent.
+ * `GIT_BRANCH_TIMEOUT_S = 2`. Measured, a project DELETE has to hold 86
+ * conversations in one project to breach at ~0.7s per CLI invocation, or 858
+ * at ~70ms, and a breach costs a spurious toast rather than data: the server
+ * thread runs to completion and the retry is idempotent.
  */
 export const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -44,21 +42,11 @@ export const REQUEST_TIMEOUT_MS = 60_000;
  * A distinct type on purpose. `ServerConnection.NetworkError` means no answer
  * from this extension's server arrived; this means it is reachable and slow,
  * and a caller that cannot tell the two apart cannot report either honestly -
- * `isResponseStatus` below exists for the same reason. An abort raised by a
- * CALLER's own signal is deliberately not this: it is a `NetworkError`, and
- * the caller reads its own `signal.aborted`, since only the caller knows what
- * its cancellation meant.
+ * `isResponseStatus` below exists for the same reason.
  */
 export class RequestTimeoutError extends Error {
-  constructor(
-    readonly endPoint: string,
-    readonly timeoutMs: number
-  ) {
-    super(
-      `Request to ${endPoint} timed out after ${timeoutMs / 60_000} ${
-        timeoutMs === 60_000 ? 'minute' : 'minutes'
-      }`
-    );
+  constructor(endPoint: string) {
+    super(`Request to ${endPoint} timed out after 1 minute`);
     this.name = 'RequestTimeoutError';
   }
 }
@@ -130,8 +118,7 @@ export function errorMessage(err: unknown): string {
 /**
  * Call the server extension.
  *
- * Bounded by {@link REQUEST_TIMEOUT_MS} unless `init.signal` is set, in which
- * case the caller owns cancellation entirely.
+ * Bounded by {@link REQUEST_TIMEOUT_MS}.
  *
  * @param endPoint API REST end point for the extension, relative to the
  *   extension namespace
@@ -169,16 +156,13 @@ export async function requestAPI<T>(
   // will hold the socket. Hand-rolled rather than `AbortSignal.timeout`, which
   // the jsdom the Jest tier runs on does not define (measured: undefined,
   // while `AbortController` is present).
-  const controller = init.signal ? undefined : new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   let timedOut = false;
-  if (controller) {
-    init = { ...init, signal: controller.signal };
-    timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, REQUEST_TIMEOUT_MS);
-  }
+  init = { ...init, signal: controller.signal };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
 
   let response: Response;
   let data: any;
@@ -195,7 +179,7 @@ export async function requestAPI<T>(
     // arrived. Both are the same event to the caller, so both answer with the
     // same error.
     if (timedOut) {
-      throw new RequestTimeoutError(endPoint, REQUEST_TIMEOUT_MS);
+      throw new RequestTimeoutError(endPoint);
     }
     throw noConnection(error);
   } finally {
@@ -212,8 +196,8 @@ export async function requestAPI<T>(
         // a 200 this helper cannot parse did not come from this server - it is
         // an SSO or proxy interstitial served in its place. Returning the raw
         // string let every caller read `undefined` off it: `probeStatus` wrote
-        // a roster with no `providers` and `reconcile` undocked all four
-        // panels, `_fetch` rendered an empty session list, and
+        // a roster with no `providers` and `reconcile` undocked every
+        // panel, `_fetch` rendered an empty session list, and
         // `ColourStore.load` replaced the cache with an empty map. Refusing it
         // makes the probe FAIL, and a failed probe writes nothing (DEF-132),
         // so the last known roster stands.
@@ -233,7 +217,8 @@ export async function requestAPI<T>(
     }
     // `message`, then `error`, then the status. The server authors two
     // refusal shapes. Every refusal in `core/routes.py` but two is
-    // `{"error": "<code>"}` - the `bad_request` helper plus its inline writes
+    // `{"error": "<code>"}` - written by `refuse`, which `bad_request` calls,
+    // except the `branch_not_found` 404, which sends the store's own result
     // - and a code is a handle, not copy: the panel holds the words for the
     // codes it knows (`cli_not_found`, `rename_failed`) and its own copy
     // around the rest. The two holdouts carry words: the move's 409
@@ -270,21 +255,6 @@ export async function requestProvider<T>(
   init: RequestInit = {}
 ): Promise<T> {
   return requestAPI<T>(providerPath(providerId, path), serverSettings, init);
-}
-
-/** Append a query string to a route path, skipping empty values. */
-export function withQuery(
-  path: string,
-  params: Record<string, string | undefined>
-): string {
-  const parts: string[] = [];
-  for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || value === '') {
-      continue;
-    }
-    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
-  }
-  return parts.length ? `${path}?${parts.join('&')}` : path;
 }
 
 /** True when the error is a server response carrying this status code - used

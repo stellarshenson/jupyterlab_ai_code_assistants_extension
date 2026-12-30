@@ -1,15 +1,15 @@
-import * as path from 'path';
-
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import {
+  branchRow,
+  openPanelTab,
+  row,
+  shotPath,
+  waitForApplication
+} from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
 
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
-const PANEL = `#${panelId('claude')}`;
 const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const SESSIONS =
   '/jupyterlab-ai-code-assistants-extension/providers/claude/sessions';
@@ -56,6 +56,7 @@ test('a branch takes the parent name with the next free suffix, and twice gives 
   expect(parent?.colour).toBe('sky');
 
   await branchRow(page, 'Native branch');
+  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
 
   // `_2`, never `_1`: the allocator skips the suffix the project already has.
   await expect(row(page, 'Native branch_2')).toBeVisible({ timeout: 30000 });
@@ -75,6 +76,7 @@ test('a branch takes the parent name with the next free suffix, and twice gives 
   await expect(row(page, 'Native branch')).toBeVisible({ timeout: 30000 });
 
   await branchRow(page, 'Native branch');
+  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
 
   // `_4`: `_2` is taken by the first branch. A suffix reused rather than
   // advanced would land back on `_2`, and on `_1` before either.
@@ -91,6 +93,7 @@ test('the branch opens a terminal on the returned child, carrying the parent col
   await openPanelTab(page, 'claude');
 
   await branchRow(page, 'Manual branch');
+  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
   await expect(row(page, 'Manual branch_2')).toBeVisible({ timeout: 30000 });
   await expect
     .poll(() => sessionRow(page, '/manual-branch').then(row => row?.name))
@@ -128,20 +131,6 @@ test('the branch opens a terminal on the returned child, carrying the parent col
   await page.screenshot({ path: shotPath('branch-terminal-tab-sky') });
 });
 
-/** The row whose name LINE reads exactly `name`. The name node carries the
- * name alone - badges are siblings - and the anchor keeps "Native branch" from
- * also selecting "Native branch_2". */
-function row(page: any, name: string) {
-  return page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', {
-      has: page.locator('.jp-AiAssistantsPanel-nameText', {
-        hasText: new RegExp(`^${name}$`)
-      })
-    })
-    .first();
-}
-
 /** One project's row off the listing route the panel itself reads. */
 async function sessionRow(
   page: any,
@@ -153,45 +142,6 @@ async function sessionRow(
   return (payload.sessions as Array<Record<string, any>>).find(row =>
     String(row.project_path).endsWith(suffix)
   );
-}
-
-/** Branch the named row through its context menu, and refuse a dialog.
- *
- * The branch item has two positions. Claude renders one launch mode (`Skip
- * Permissions`), so the item normally sits in the "Branch Session" submenu,
- * where the parent's title names the verb and the item names the mode - with
- * no mode in force, "Normal". A mode left on in settings is applied to the
- * plain item too, which suppresses the variant and flattens the item to the
- * top level wearing the full title; both layouts are handled.
- *
- * The dialog check is the "no name is typed" claim: no fork strategy asks for
- * a name, and asserting no dialog renders checks that at the moment one would
- * have appeared. */
-async function branchRow(page: any, name: string) {
-  const target = row(page, name);
-  await expect(target).toBeVisible({ timeout: 15000 });
-  await target.click({ button: 'right' });
-
-  const menu = page.locator(MENU).first();
-  await expect(menu).toBeVisible({ timeout: 15000 });
-  const flat = menu.locator('.lm-Menu-item[data-type="command"]', {
-    hasText: /^Branch Session$/
-  });
-  if (await flat.count()) {
-    await flat.click();
-  } else {
-    await menu
-      .locator('.lm-Menu-itemLabel', { hasText: /^Branch Session$/ })
-      .hover();
-    const item = page
-      .locator('.lm-Menu')
-      .last()
-      .locator('.lm-Menu-item[data-type="command"]', { hasText: /^Normal$/ });
-    await expect(item).toBeVisible({ timeout: 10000 });
-    await item.click();
-  }
-
-  await expect(page.locator('.jp-Dialog')).toHaveCount(0);
 }
 
 /** Point the named row back at another conversation, by the label prefix its

@@ -3,15 +3,6 @@
  * conversation id off its running process.
  */
 
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
-
 jest.mock('../core/request', () => ({
   requestProvider: jest.fn(),
   REQUEST_TIMEOUT_MS: 60_000
@@ -117,6 +108,33 @@ function makeManager(): TerminalManager {
   });
 }
 
+const trans = nullTranslator.load('jupyterlab_ai_code_assistants_extension');
+
+/** Run one action under the spinner token of its own click, as the panel
+ * does. */
+async function clicked<T>(run: (spinner: number) => Promise<T>): Promise<T> {
+  const spinner = beginSpinner('Opening Testbed', trans);
+  try {
+    return await run(spinner);
+  } finally {
+    endSpinner(spinner);
+  }
+}
+
+const open = (): Promise<void> =>
+  clicked(spinner =>
+    manager.openSession(session(), undefined, CURRENT, spinner)
+  );
+
+const launch = (): Promise<any> =>
+  clicked(spinner =>
+    manager.launch(
+      { project_path: PROJECT, session_id: CURRENT },
+      CURRENT,
+      spinner
+    )
+  );
+
 beforeEach(() => {
   terminals = [];
   launches = [];
@@ -166,7 +184,7 @@ describe('terminal reuse', () => {
     manager.setSessions([session()]);
     terminals.push(terminal('running'));
 
-    await manager.openSession(session(), undefined, CURRENT);
+    await open();
 
     expect(launches).toHaveLength(1);
     expect(await manager.findForSession(CURRENT, PROJECT)).toBeNull();
@@ -178,7 +196,7 @@ describe('terminal reuse', () => {
     terminals.push(terminal('running'));
     probes.running = READABLE;
 
-    await manager.openSession(session(), undefined, CURRENT);
+    await open();
 
     expect(launches).toHaveLength(0);
     expect(await manager.findForSession(CURRENT, PROJECT)).not.toBeNull();
@@ -192,7 +210,7 @@ describe('terminal reuse', () => {
     // transcript into another project, which is DEF-PANE-319's report.
     probes.running = { ...READABLE, cwds: [OTHER_PROJECT] };
 
-    await manager.openSession(session(), undefined, CURRENT);
+    await open();
 
     expect(launches).toHaveLength(1);
     expect(launches[0].project_path).toBe(PROJECT);
@@ -204,7 +222,7 @@ describe('terminal reuse', () => {
     terminals.push(terminal('running'));
     probes.running = { ...READABLE, cwds: [PROJECT, `${PROJECT}/sub`] };
 
-    await manager.openSession(session(), undefined, CURRENT);
+    await open();
 
     expect(launches).toHaveLength(0);
   });
@@ -212,7 +230,7 @@ describe('terminal reuse', () => {
   it('does not reuse the terminal it launched once its process runs another conversation', async () => {
     manager = makeManager();
     manager.setSessions([session()]);
-    await manager.openSession(session(), undefined, CURRENT);
+    await open();
     expect(launches).toHaveLength(1);
     // /clear in that terminal: its process now runs a new conversation.
     probes['launched-1'] = {
@@ -222,7 +240,7 @@ describe('terminal reuse', () => {
     };
     const activated = jest.spyOn((manager as any)._app.shell, 'activateById');
 
-    await manager.openSession(session(), undefined, CURRENT);
+    await open();
 
     expect(request.mock.calls.map(c => c[1])).toContain('terminal/launched-1');
     expect(launches).toHaveLength(2);
@@ -231,7 +249,6 @@ describe('terminal reuse', () => {
 });
 
 describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
-  const trans = nullTranslator.load('jupyterlab_ai_code_assistants_extension');
   /** `Dialog.launch` attaches behind a launch-queue promise. */
   const flush = (): Promise<void> =>
     new Promise(resolve => setTimeout(resolve, 0));
@@ -308,7 +325,8 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
     try {
       await manager.launch(
         { project_path: PROJECT, session_id: CURRENT },
-        CURRENT
+        CURRENT,
+        click
       );
       expect(launches).toHaveLength(1);
       expect(launched).toHaveBeenCalledTimes(1);
@@ -317,33 +335,6 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
       expect(spinners()).toHaveLength(1);
     } finally {
       endSpinner(click);
-    }
-    await flush();
-    expect(spinners()).toHaveLength(0);
-  });
-
-  it('raises the launch dialog for a launch with no click-time dialog up', async () => {
-    manager = makeManager();
-    const answer = request.getMockImplementation()!;
-    let release!: () => void;
-    const held = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    request.mockImplementation(((...args: Parameters<typeof answer>) =>
-      args[1] === 'launch'
-        ? held.then(() => answer(...args))
-        : answer(...args)) as any);
-    const call = manager.launch(
-      { project_path: PROJECT, session_id: CURRENT },
-      CURRENT
-    );
-    try {
-      await flush();
-      expect(spinners()).toHaveLength(1);
-      expect(title()).toBe('Opening Testbed');
-    } finally {
-      release();
-      await call;
     }
     await flush();
     expect(spinners()).toHaveLength(0);
@@ -405,10 +396,7 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
     // terminal waits for the dialog to close. The user hides the dialog.
     const other = beginSpinner('Branching Testbed session', trans);
     try {
-      await manager.launch(
-        { project_path: PROJECT, session_id: CURRENT },
-        CURRENT
-      );
+      await launch();
       await flush();
       expect(spinners()).toHaveLength(1);
       spinners()[0]
@@ -426,10 +414,7 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
     const next = beginSpinner('Branching Testbed session', trans);
     let opened: any;
     try {
-      opened = await manager.launch(
-        { project_path: PROJECT, session_id: CURRENT },
-        CURRENT
-      );
+      opened = await launch();
       await flush();
       expect(activated).not.toHaveBeenCalled();
     } finally {
@@ -517,7 +502,7 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
     // action keeps up.
     const other = beginSpinner('Branching Testbed session', trans);
     try {
-      await manager.launch(asked, CURRENT);
+      await launch();
       await flush();
       expect(bar.currentTitle).not.toBe(launcher.title);
       hide();
@@ -540,10 +525,7 @@ describe('one spinner dialog (DEF-PANE-327-BUSY-MODAL-1)', () => {
       args[1] === 'launch'
         ? held.then(() => answer(...args))
         : answer(...args)) as any);
-    const call = manager.launch(
-      { project_path: PROJECT, session_id: CURRENT },
-      CURRENT
-    );
+    const call = launch();
     let opened: any;
     try {
       await flush();

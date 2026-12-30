@@ -5,9 +5,6 @@
 // what is left here is what only Claude has: the capability flags on the
 // descriptor, and the two places where "a live background agent holds this
 // conversation" changes what the user is offered.
-//
-// Nothing here touches the DOM outside its own badge element, and nothing here
-// reaches into core internals - the hooks are the whole seam.
 
 import { IProviderDescriptor, IProviderHooks, ISession } from '../core/types';
 

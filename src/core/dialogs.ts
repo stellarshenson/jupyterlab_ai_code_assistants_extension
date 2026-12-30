@@ -25,3 +25,42 @@ export class DialogRenderer extends Dialog.Renderer {
 }
 
 export const dialogRenderer = new DialogRenderer();
+
+/** The two-step destructive press: the first press arms, a second within 4 s
+ * confirms. `changed` redraws the button after arming and after the lapse. */
+export class TwoStepPress {
+  constructor(private readonly _changed: () => void) {}
+
+  armed = false;
+
+  disarm(): void {
+    this.armed = false;
+    window.clearTimeout(this._timer);
+  }
+
+  /** True when this press confirms. */
+  press(event: UIEvent): boolean {
+    if (!this.armed) {
+      this.armed = true;
+      this._armedAt = event.timeStamp;
+      this._timer = window.setTimeout(() => {
+        this.disarm();
+        this._changed();
+      }, 4000);
+      this._changed();
+      return false;
+    }
+    // The second click of a double-click is not a confirmation (DEF-PANE-336):
+    // a multi-click within 600 ms of arming is ignored. A later click confirms
+    // whatever its detail, since the OS double-click interval can be longer
+    // than the user's pause (DEF-PANE-338).
+    if (event.detail > 1 && event.timeStamp - this._armedAt < 600) {
+      return false;
+    }
+    this.disarm();
+    return true;
+  }
+
+  private _timer = 0;
+  private _armedAt = 0;
+}

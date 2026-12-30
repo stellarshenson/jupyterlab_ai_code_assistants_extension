@@ -49,14 +49,14 @@ The existing `POST providers/<id>/launch` spawns the terminal itself and is unto
 
 - **Category order** - Launcher ranks Notebook 0, Console 20, Other 100; unranked categories land after Other alphabetically
 - **`categoryRank`** - one value on every tile, above Other's 100 and finite → section sits after Other and before any unranked third-party category; the smallest rank across a category's items wins
-- **Version floor** - `categoryRank` exists from JupyterLab 4.6.0; `@jupyterlab/launcher` pinned `^4.6.0`, runtime here is 4.6.3
+- **Version floor** - `categoryRank` exists from JupyterLab 4.6.0; `@jupyterlab/launcher` pinned `^4.7.0`
 - **Tile order** - `rank` = provider index in `src/providers/index.ts`, matching the sidebar
 - **Section icon** - the Launcher has no section icon of its own; it draws the header with the FIRST item's command icon under the `launcherSection` stylesheet preset and each tile under `launcherCard`. Every tile command carries `launcherTileIcon(providerIcon(...))` from `src/core/icons.ts`: a view of the provider icon (a prototype child, as `LabIcon.bindprops` builds) whose `react` renders the extension's joint icon `assistantsIcon` under the section preset and the provider's own glyph otherwise, so the header shows the vendor-neutral robot head while each tile keeps its mark (`ACC-LNCH-163`). No phantom item, no DOM patching; if the Launcher stopped passing the preset, the header would fall back to the first tile's icon
 - **Tile glyph size** - under `launcherCard` the same view adds the class `jp-AiAssistantsLauncher-tileGlyph`; `style/base.css` scales that svg to 0.75 about its centre, so each assistant glyph is drawn at 75% of the Terminal tile glyph while the 52px icon box stays as it is. The sidebar tabs, panel header and menus draw `providerIcon` itself and keep the standard size (`ACC-LNCH-215`)
 
 ## Dependencies
 
-- **`@jupyterlab/launcher ^4.6.0`** - npm, for `ILauncher` and `categoryRank`
+- **`@jupyterlab/launcher ^4.7.0`** - npm, for `ILauncher` and `categoryRank`
 - **`jupyterlab-basic-terminal-extension >=1.0.7`** - pip runtime dependency in `pyproject.toml`; it ships its own labextension, and the server half is mandatory
 - **No npm coupling to the sibling** - it exports no token; the contract is the command id `basic-terminal:launch` and its args `{argv: string[], cwd?: string}`, checked with `hasCommand` at click time
 
@@ -88,4 +88,3 @@ The spec files are the list of cases; this section names only where each tier li
 - **Jest `src/__tests__/launcher.spec.ts`, `index.spec.ts` and `launcher-icon.spec.ts`** - the click path branch by branch, tile add/dispose with the panel, and the header icon view under each preset
 - **pytest `tests/test_routes.py`** - the argv route against the launch route: validation, argv parity, pin bookkeeping
 - **Galata `ui-tests/tests/launcher-tiles.spec.ts`** - the section in a real Launcher, the settings toggle, and the click-through with nothing mocked, with screenshots
-- **Galata needs `test.use({ terminals: null })`** - Galata mocks `GET /api/terminals` in the page and answers it from the terminals it saw created through that same API. A terminal born through the sibling's own route is absent from that answer, so the sibling's liveness check fails every launch. The mock is off in this spec only

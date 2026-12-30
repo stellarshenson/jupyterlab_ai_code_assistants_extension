@@ -1,6 +1,11 @@
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import {
+  openPanelTab,
+  openRowMenu,
+  panelId,
+  waitForApplication
+} from './shared';
 
 /**
  * Rendered proof for Rename Session (ACC-SESS-173, ACC-SESS-174).
@@ -25,21 +30,8 @@ import { openPanelTab, panelId, waitForApplication } from './shared';
  */
 test.use({ autoGoto: false, waitForApplication });
 
-const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const ITEM = 'Rename Session';
 const RENAMED = 'renamable-renamed';
-
-async function openRowMenu(page: any, providerId: string, rowText: string) {
-  const row = page
-    .locator(`#${panelId(providerId)}`)
-    .locator('.jp-AiAssistantsPanel-row', { hasText: rowText })
-    .first();
-  await expect(row).toBeVisible({ timeout: 15000 });
-  await row.click({ button: 'right' });
-  const menu = page.locator(MENU);
-  await expect(menu).toBeVisible();
-  return menu;
-}
 
 test('ACC-SESS-174 - the item is really on the menu, with a glyph', async ({
   page
@@ -47,7 +39,7 @@ test('ACC-SESS-174 - the item is really on the menu, with a glyph', async ({
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  const menu = await openRowMenu(page, 'claude', 'branchy');
+  const menu = await openRowMenu(page, 'branchy');
   const item = menu.locator('.lm-Menu-item', { hasText: ITEM }).first();
   await expect(item).toBeVisible();
   // A glyph like its siblings, not a bare label in a menu where every other
@@ -77,7 +69,7 @@ test('DEF-PANE-328-FOCUS-RIM - the fill alone marks the primary', async ({
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  const menu = await openRowMenu(page, 'claude', 'branchy');
+  const menu = await openRowMenu(page, 'branchy');
   await menu.locator('.lm-Menu-item', { hasText: ITEM }).first().click();
   const dialog = page.locator('.jp-Dialog');
   await expect(dialog).toBeVisible();
@@ -119,7 +111,7 @@ test('ACC-SESS-173 - a rename reaches the store and comes back on the row', asyn
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  const menu = await openRowMenu(page, 'claude', 'renamable');
+  const menu = await openRowMenu(page, 'renamable');
   await menu.locator('.lm-Menu-item', { hasText: ITEM }).first().click();
 
   const dialog = page.locator('.jp-Dialog');

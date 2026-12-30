@@ -3,7 +3,7 @@ import * as path from 'path';
 
 import { expect, test } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import { openPanelTab, panelId, shotPath, waitForApplication } from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
 
@@ -22,9 +22,6 @@ const RENAME = `${ROUTE}/rename`;
 
 const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
 const ITEM = 'Rename Session';
-
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
 /**
  * The Codex click path for Rename Session (DEF-PROV-301, ACC-CODE-206), with

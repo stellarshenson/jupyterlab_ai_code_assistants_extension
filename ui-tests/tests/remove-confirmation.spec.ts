@@ -1,7 +1,12 @@
 import { expect, test } from '@jupyterlab/galata';
-import * as path from 'path';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import {
+  openPanelTab,
+  openRowMenu,
+  row,
+  shotPath,
+  waitForApplication
+} from './shared';
 
 /**
  * The Remove-from-assistant confirmation, rendered in a browser.
@@ -13,34 +18,13 @@ import { openPanelTab, panelId, waitForApplication } from './shared';
  */
 test.use({ autoGoto: false, waitForApplication });
 
-const PANEL = `#${panelId('claude')}`;
-const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
-const SHOT = path.join(
-  __dirname,
-  '..',
-  '..',
-  'tmp',
-  'workflows',
-  'cleanup-evidence',
-  'screenshots',
-  'remove-confirm.png'
-);
-
 test('DEF-PANE-371 - the Remove confirmation names the project and the trash outcome', async ({
   page
 }) => {
   await page.goto();
   await openPanelTab(page, 'claude');
 
-  const row = page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', { hasText: 'branchy' })
-    .first();
-  await expect(row).toBeVisible({ timeout: 15000 });
-  await row.click({ button: 'right' });
-
-  const menu = page.locator(MENU);
-  await expect(menu).toBeVisible();
+  const menu = await openRowMenu(page, 'branchy');
   await menu
     .locator('.lm-Menu-item', { hasText: 'Remove from Claude Code' })
     .first()
@@ -61,10 +45,10 @@ test('DEF-PANE-371 - the Remove confirmation names the project and the trash out
 
   // The whole dialog - title, body, caution and buttons - for the close
   // evidence.
-  await dialog.screenshot({ path: SHOT });
+  await dialog.screenshot({ path: shotPath('remove-confirm') });
 
   // Cancel: nothing is removed and the row stays for the other specs.
   await dialog.locator('.jp-Dialog-button.jp-mod-reject').click();
   await expect(dialog).toHaveCount(0);
-  await expect(row).toBeVisible();
+  await expect(row(page, 'branchy')).toBeVisible();
 });

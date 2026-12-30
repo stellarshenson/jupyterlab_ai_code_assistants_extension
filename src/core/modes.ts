@@ -6,15 +6,6 @@
 
 import { ILaunchMode } from './types';
 
-/** A resolved launch mode, with what to call it and whether to warn. */
-export interface IResolvedLaunchMode {
-  mode: ILaunchMode;
-  /** What the menu should call it - the mode's own label. */
-  label: string;
-  /** Whether this widens what the assistant may do without asking. */
-  unsafe: boolean;
-}
-
 /**
  * The single launch-mode token for one action, or undefined for a plain launch.
  *
@@ -28,15 +19,7 @@ export function resolveLaunchMode(
   values: Record<string, boolean>,
   force?: string
 ): string | undefined {
-  if (force) {
-    return force;
-  }
-  for (const mode of launchModes) {
-    if (values[mode.id] === true) {
-      return mode.id;
-    }
-  }
-  return undefined;
+  return force || resolvedLaunchModeEntry(launchModes, values)?.id;
 }
 
 /**
@@ -52,20 +35,6 @@ export function resolveLaunchMode(
 export function resolvedLaunchModeEntry(
   launchModes: ILaunchMode[],
   values: Record<string, boolean>
-): IResolvedLaunchMode | null {
-  const token = resolveLaunchMode(launchModes, values);
-  if (!token) {
-    return null;
-  }
-  const mode = launchModes.find(m => m.id === token);
-  if (!mode) {
-    return null;
-  }
-  // Carrying a menu label IS a boolean mode's declaration that it skips
-  // approval - it is what puts a variant in the menu.
-  return {
-    mode,
-    label: mode.menuLabel ?? mode.title,
-    unsafe: !!mode.menuLabel
-  };
+): ILaunchMode | null {
+  return launchModes.find(mode => values[mode.id] === true) ?? null;
 }

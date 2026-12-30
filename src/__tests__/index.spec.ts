@@ -12,17 +12,6 @@
  * lets the wake's status check go out and drains its promise chain.
  */
 
-// `@jupyterlab/apputils`' barrel reaches two ESM-only packages the repo jest
-// config's `esModules` allowlist does not carry - the same two `panel.spec.ts`
-// stubs, for the same reason.
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
 // Both tokens are named in the plugin's `optional:` list, so both packages
 // load for real; `@jupyterlab/terminal` pulls the ESM-only `color` package and
 // the tab extension ships untransformed ESM. Neither token is used here.
@@ -39,8 +28,7 @@ jest.mock('../core/request', () => ({
   isRequestTimeout: () => false,
   isNetworkError: () => false,
   errorMessage: jest.requireActual('../core/request').errorMessage,
-  isResponseStatus: () => false,
-  withQuery: (path: string) => path
+  isResponseStatus: () => false
 }));
 
 import * as fs from 'fs';
@@ -131,6 +119,16 @@ class FakeSocket {
 /** Server settings an activation can open its events socket with. Each call
  * is a new object, because a probe tells its activation by this identity. */
 const socketSettings = (): any => ({ WebSocket: FakeSocket });
+
+/** A roster in which every assistant is present, or every one but `absent`. */
+const roster = (absent?: string): unknown => ({
+  root_dir: '/srv/lab',
+  delete_to_trash: true,
+  providers: PROVIDERS.map(module => ({
+    id: module.descriptor.id,
+    available: module.descriptor.id !== absent
+  }))
+});
 
 describe('DEF-GUARD-139 - reconcile hands a late roster to a docked panel', () => {
   it('a panel docked before the first roster gains the root and the trash flag', async () => {
@@ -301,16 +299,6 @@ describe('DEF-GUARD-122 - a wake during activation', () => {
 });
 
 describe('ACC-LNCH-143..146 - the Launcher tile has the panel lifecycle', () => {
-  /** A roster in which every assistant is present, or every one but `absent`. */
-  const roster = (absent?: string): unknown => ({
-    root_dir: '/srv/lab',
-    delete_to_trash: true,
-    providers: PROVIDERS.map(module => ({
-      id: module.descriptor.id,
-      available: module.descriptor.id !== absent
-    }))
-  });
-
   interface IActivation {
     app: any;
     docked: AssistantSessionsPanel[];
@@ -466,22 +454,40 @@ describe('ACC-LNCH-143..146 - the Launcher tile has the panel lifecycle', () => 
     ).toBe(true);
     live.docked.forEach(widget => widget.dispose());
   });
+
+  it('ranks each tile by its provider position in the registry barrel', async () => {
+    // ACC-LNCH-158. A shared constant here would order the section
+    // alphabetically instead of like the sidebar.
+    const { added, docked } = await activate();
+    expect(added).toHaveLength(PROVIDERS.length);
+    expect(added.map(item => item.command)).toEqual(
+      PROVIDERS.map(module => commandId(module.descriptor.id, 'launch-here'))
+    );
+    expect(added.map(item => item.rank)).toEqual(
+      PROVIDERS.map((_module, index) => index)
+    );
+    docked.forEach(widget => widget.dispose());
+  });
+
+  it('gives every tile the one categoryRank that seats the section', async () => {
+    // ACC-LNCH-156. The Launcher ranks Notebook 0, Console 20 and Other 100,
+    // and the smallest rank among a category's items decides the category - so
+    // a per-tile value would move the section with whichever tile is added.
+    const { added, docked } = await activate();
+    const ranks = new Set(added.map(item => item.categoryRank));
+    expect(ranks.size).toBe(1);
+    const rank = [...ranks][0];
+    // Above Other's 100, finite so unranked categories still come last.
+    expect(rank).toBeGreaterThan(100);
+    expect(Number.isFinite(rank)).toBe(true);
+    docked.forEach(widget => widget.dispose());
+  });
 });
 
 describe('ACC-PROV - the activation contract', () => {
   /** The settings file on the server, shared by every window activated here. */
   let serverRaw = '{}';
   let saves = 0;
-
-  /** A roster in which every assistant is present, or every one but `absent`. */
-  const roster = (absent?: string): unknown => ({
-    root_dir: '/srv/lab',
-    delete_to_trash: true,
-    providers: PROVIDERS.map(module => ({
-      id: module.descriptor.id,
-      available: module.descriptor.id !== absent
-    }))
-  });
 
   interface IHarness {
     app: any;
@@ -1149,15 +1155,6 @@ describe('ACC-PROV - the activation contract', () => {
 });
 
 describe('ACC-SETT - settings drive the panels', () => {
-  const roster = (absent?: string): unknown => ({
-    root_dir: '/srv/lab',
-    delete_to_trash: true,
-    providers: PROVIDERS.map(module => ({
-      id: module.descriptor.id,
-      available: module.descriptor.id !== absent
-    }))
-  });
-
   /** The shipped schema, as the registry hands it to the plugin. */
   const SHIPPED_SCHEMA = JSON.parse(
     fs.readFileSync(
@@ -2208,15 +2205,6 @@ describe('ACC-SETT - settings drive the panels', () => {
 });
 
 describe('ACC-RETI-82..84 - a retired standalone extension still installed', () => {
-  const roster = (): unknown => ({
-    root_dir: '/srv/lab',
-    delete_to_trash: true,
-    providers: PROVIDERS.map(module => ({
-      id: module.descriptor.id,
-      available: true
-    }))
-  });
-
   /** The first assistant that has a retired standalone package at all. */
   const retired = PROVIDERS.find(module => module.descriptor.legacyPluginId)!;
 

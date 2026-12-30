@@ -1,9 +1,9 @@
 import { Clipboard, Dialog } from '@jupyterlab/apputils';
-import { TranslationBundle, nullTranslator } from '@jupyterlab/translation';
+import { TranslationBundle } from '@jupyterlab/translation';
 import { copyIcon } from '@jupyterlab/ui-components';
 import { Widget } from '@lumino/widgets';
 
-import { DialogRenderer } from './dialogs';
+import { DialogRenderer, TwoStepPress } from './dialogs';
 import { branchIcon } from './icons';
 import { IBranch } from './types';
 
@@ -17,10 +17,8 @@ import { IBranch } from './types';
  */
 export namespace ManageSessionsPopup {
   export interface IOptions {
-    /** Bundle every user-visible string passes through. Optional so a
-     * caller that does not translate keeps working - the null bundle
-     * returns each string unchanged. */
-    trans?: TranslationBundle;
+    /** Bundle every user-visible string passes through. */
+    trans: TranslationBundle;
     /** Conversations other than the current one. */
     branches: IBranch[];
     /** The project's current conversation id, pinned at the top. */
@@ -35,7 +33,7 @@ export namespace ManageSessionsPopup {
     /** Relative-time label for a branch. */
     formatTime: (epochMs: number) => string;
     /** Provider chip for a branch row, or null. */
-    branchBadge?: (branch: IBranch) => HTMLElement | null;
+    branchBadge: (branch: IBranch) => HTMLElement | null;
     /** What a row's action does, inherited from the submenu that opened the
      * popup: `switch` makes the conversation current, `open` launches it in
      * its own terminal. */
@@ -55,7 +53,7 @@ export namespace ManageSessionsPopup {
     onRefetch: () => Promise<IBranch[]>;
     /** Called with the fresh list whenever the popup re-syncs, so the panel's
      * own cached branch list does not drift from what is on screen. */
-    onSync?: (branches: IBranch[]) => void;
+    onSync: (branches: IBranch[]) => void;
   }
 }
 
@@ -104,9 +102,7 @@ class FooterRenderer extends DialogRenderer {
 export function showManageSessionsPopup(
   options: ManageSessionsPopup.IOptions
 ): void {
-  const trans =
-    options.trans ??
-    nullTranslator.load('jupyterlab_ai_code_assistants_extension');
+  const { trans } = options;
   // Local working copy so deletions can refresh the list in place.
   let items = [...options.branches];
   const selected = new Set<string>();
@@ -114,11 +110,7 @@ export function showManageSessionsPopup(
   // Every deletion arms first and executes on the second click: the trash
   // setting does not promise the system will accept the move, and a fallback
   // removal is permanent.
-  let armed = false;
-  let armTimer = 0;
-  // The arming click's event.timeStamp, which the confirm click is measured
-  // against.
-  let armedAt = 0;
+  const twoStep = new TwoStepPress(() => updateControls());
 
   const body = document.createElement('div');
   body.className = 'jp-AiAssistantsPanel-branchPopup';
@@ -236,21 +228,14 @@ export function showManageSessionsPopup(
     );
   };
 
-  /** Drop the armed state - the count an armed button names must never outlive
-   * the selection it was armed for. Callers refresh the button themselves. */
-  const disarm = (): void => {
-    armed = false;
-    window.clearTimeout(armTimer);
-  };
-
   const updateControls = (): void => {
     deleteBtn.disabled = deleting || selected.size === 0;
     deleteBtn.textContent = deleting
       ? trans.__('Deleting...')
-      : armed
+      : twoStep.armed
         ? trans.__('Confirm delete %1', selected.size)
         : trans.__('Delete (%1)', selected.size);
-    deleteBtn.classList.toggle('jp-mod-armed', armed && !deleting);
+    deleteBtn.classList.toggle('jp-mod-armed', twoStep.armed && !deleting);
     selCount.textContent = selected.size ? `${selected.size} selected` : '';
     selCount.classList.remove('jp-mod-deleted');
     const visible = visibleMatches();
@@ -339,7 +324,9 @@ export function showManageSessionsPopup(
         } else {
           selected.delete(b.session_id);
         }
-        disarm();
+        // The count an armed button names must never outlive the selection it
+        // was armed for.
+        twoStep.disarm();
         updateControls();
       });
       selectCell.appendChild(check);
@@ -362,7 +349,7 @@ export function showManageSessionsPopup(
       labelText.className = 'jp-AiAssistantsPanel-branchLabelText';
       labelText.textContent = options.branchName(b);
       label.appendChild(labelText);
-      const providerBadge = options.branchBadge?.(b) ?? null;
+      const providerBadge = options.branchBadge(b);
       if (providerBadge) {
         label.appendChild(providerBadge);
       } else {
@@ -423,7 +410,7 @@ export function showManageSessionsPopup(
     } else {
       visible.forEach(b => selected.delete(b.session_id));
     }
-    disarm();
+    twoStep.disarm();
     render();
     updateControls();
   });
@@ -447,31 +434,15 @@ export function showManageSessionsPopup(
     if (deleting || selected.size === 0) {
       return;
     }
-    // The second click of a double-click is not a confirmation (DEF-PANE-336):
-    // a multi-click within 600 ms of arming is ignored. A later click confirms
-    // whatever its detail - the OS double-click interval can be longer than
-    // the user's pause, and the click would be dropped (DEF-PANE-338).
-    if (armed && event.detail > 1 && event.timeStamp - armedAt < 600) {
-      return;
-    }
     // No confirmation DIALOG here: a second Lumino dialog stacked on this popup
     // renders detached. The deletion confirms in the footer itself - the first
     // click arms the button, the second executes, and any selection change or
     // four seconds of hesitation disarms it. Every deletion arms, because the
     // trash setting does not promise the system will accept the move, and a
     // refused move may remove the conversation permanently or leave it.
-    if (!armed) {
-      armed = true;
-      armedAt = event.timeStamp;
-      window.clearTimeout(armTimer);
-      armTimer = window.setTimeout(() => {
-        disarm();
-        updateControls();
-      }, 4000);
-      updateControls();
+    if (!twoStep.press(event)) {
       return;
     }
-    disarm();
     setDeleting(true);
     updateControls();
     void options
@@ -499,7 +470,7 @@ export function showManageSessionsPopup(
         }
         setDeleting(false);
         selected.clear();
-        options.onSync?.(items);
+        options.onSync(items);
         render();
         updateControls();
         // One wording for both outcomes: the client cannot know whether the
@@ -533,8 +504,8 @@ export function showManageSessionsPopup(
   // buttons do: the second click must follow the first, not come back to it
   // after the focus has been somewhere else.
   deleteBtn.addEventListener('blur', () => {
-    if (armed) {
-      disarm();
+    if (twoStep.armed) {
+      twoStep.disarm();
       updateControls();
     }
   });

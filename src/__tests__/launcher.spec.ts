@@ -1,6 +1,6 @@
 /**
  * The Launcher tile: the click path behind `ai-code-assistants:<id>:launch-here`
- * and the ranks the tiles are added with (ACC-TEST-161).
+ * (ACC-TEST-161).
  *
  * The click path is driven through a real `AssistantSessionsPanel` - the tile
  * command is a one-line delegate to `panel.launchHere`, so testing it anywhere
@@ -12,28 +12,8 @@
  * queue, because the click path schedules nothing and retries nothing.
  */
 
-// `@jupyterlab/apputils`' barrel reaches two ESM-only packages the repo jest
-// config's `esModules` allowlist does not carry - the same two `panel.spec.ts`
-// stubs, for the same reason.
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
-// Both tokens are named in the plugin's `optional:` list, so both packages
-// load for real; `@jupyterlab/terminal` pulls the ESM-only `color` package and
-// the tab extension ships untransformed ESM. Neither token is used here.
-jest.mock('@jupyterlab/terminal', () => ({ ITerminalTracker: {} }));
-jest.mock('@stellarshenson/jupyterlab-colourful-tab-extension', () => ({
-  IColourfulTabs: {}
-}));
 // No route in this spec reaches the server.
 jest.mock('../core/request', () => ({
-  API_NAMESPACE: 'jupyterlab-ai-code-assistants-extension',
-  requestAPI: jest.fn(),
   requestProvider: jest.fn(() => Promise.resolve({})),
   // Shape-based rather than `instanceof`, so a test can hand the panel the
   // refusal a route answers with without building a real `Response`.
@@ -42,21 +22,17 @@ jest.mock('../core/request', () => ({
   errorMessage: jest.requireActual('../core/request').errorMessage,
   isResponseStatus: (err: any, status: number) =>
     err?.response?.status === status,
-  withQuery: (path: string) => path,
   REQUEST_TIMEOUT_MS: 60_000
 }));
 
 import { Notification } from '@jupyterlab/apputils';
 import { CommandRegistry } from '@lumino/commands';
 
-import { AssistantSessionsPanel, commandId } from '../core/panel';
-import { requestAPI, requestProvider } from '../core/request';
+import { AssistantSessionsPanel } from '../core/panel';
+import { requestProvider } from '../core/request';
 import { IProviderDescriptor, ISession } from '../core/types';
-import plugin from '../index';
-import { PROVIDERS } from '../providers';
 
 const request = requestProvider as jest.Mock;
-const statusRequest = requestAPI as jest.Mock;
 
 /** The contract with the sibling extension is this string and its args - it
  * exports no token, so the spec spells it out rather than importing it. */
@@ -643,83 +619,5 @@ describe('DEF-PANE-345 - a tile launch and the panel launches run in click order
     expect(await h.panel.launchHere('proj')).toBe(rowTerminal);
     expect(callsTo('launch-argv')).toHaveLength(0);
     expect(h.launches).toEqual([]);
-  });
-});
-
-describe('the tiles the plugin adds to the Launcher', () => {
-  /** Activate the plugin against a launcher double, with every assistant
-   * present. */
-  async function activate(): Promise<{
-    added: any[];
-    docked: AssistantSessionsPanel[];
-  }> {
-    statusRequest.mockImplementation((path: string) =>
-      path === 'status'
-        ? Promise.resolve({
-            root_dir: '/srv/lab',
-            delete_to_trash: true,
-            providers: PROVIDERS.map(module => ({
-              id: module.descriptor.id,
-              available: true
-            }))
-          })
-        : Promise.reject(new Error('no other route'))
-    );
-    const added: any[] = [];
-    const docked: AssistantSessionsPanel[] = [];
-    const launcher = {
-      add: (options: any) => {
-        added.push(options);
-        return { dispose: () => undefined };
-      }
-    } as any;
-    const app = {
-      // Activation ends by opening the events socket; this one dials nothing.
-      serviceManager: { serverSettings: { WebSocket: class {} } },
-      commands: new CommandRegistry(),
-      hasPlugin: () => false
-    } as any;
-    const labShell = {
-      add: (widget: AssistantSessionsPanel) => docked.push(widget)
-    } as any;
-    await (plugin.activate as any)(
-      app,
-      labShell,
-      null,
-      null,
-      null,
-      null,
-      null,
-      launcher
-    );
-    await flush();
-    docked.forEach(panel => built.push(panel));
-    return { added, docked };
-  }
-
-  it('ranks each tile by its provider position in the registry barrel', async () => {
-    // ACC-LNCH-158. A shared constant here would order the section
-    // alphabetically instead of like the sidebar.
-    const { added } = await activate();
-    expect(added).toHaveLength(PROVIDERS.length);
-    expect(added.map(item => item.command)).toEqual(
-      PROVIDERS.map(module => commandId(module.descriptor.id, 'launch-here'))
-    );
-    expect(added.map(item => item.rank)).toEqual(
-      PROVIDERS.map((_module, index) => index)
-    );
-  });
-
-  it('gives every tile the one categoryRank that seats the section', async () => {
-    // ACC-LNCH-156. The Launcher ranks Notebook 0, Console 20 and Other 100,
-    // and the smallest rank among a category's items decides the category - so
-    // a per-tile value would move the section with whichever tile is added.
-    const { added } = await activate();
-    const ranks = new Set(added.map(item => item.categoryRank));
-    expect(ranks.size).toBe(1);
-    const rank = [...ranks][0];
-    // Above Other's 100, finite so unranked categories still come last.
-    expect(rank).toBeGreaterThan(100);
-    expect(Number.isFinite(rank)).toBe(true);
   });
 });

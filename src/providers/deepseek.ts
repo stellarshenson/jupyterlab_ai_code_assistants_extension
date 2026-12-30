@@ -1,11 +1,9 @@
 // The DeepSeek provider - the DeepSeek Harness `dsh` CLI.
 //
-// New here: no standalone extension preceded it, so there is nothing to port
-// and nothing to migrate. The interactive surface is the community TUI bundle
+// The interactive surface is the community TUI bundle
 // `@deepseek-harness-tui/dsh-tui`, mounted as the `tui` profile: `dsh tui`
 // runs a conversation in the terminal and `dsh tui --resume <id>` reopens the
-// row's one. Everything that makes this assistant different is descriptor
-// data, so no core file knows it exists:
+// row's one.
 //
 // * `forkStrategy: 'server-copy'` - no fork verb at all, so the server copies
 //   the conversation log under a fresh id and answers with it

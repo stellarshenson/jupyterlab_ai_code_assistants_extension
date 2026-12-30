@@ -7,12 +7,10 @@
  * cleanup modal into a trap, and it is the prerequisite the DEF-30 deferral
  * named: nothing can be safely chained behind a request that never ends.
  *
- * Three properties are asserted here because each of them is a way the fix can
+ * Two properties are asserted here because each of them is a way the fix can
  * be silently wrong rather than absent: the deadline is the number claimed and
- * not merely "a timer"; the resulting error is TELLABLE APART from a dead
- * server, or a caller cannot report either honestly; and a caller that brings
- * its own signal is left alone, which is the escape hatch for the bulk routes
- * whose server-side cost scales with N.
+ * not merely "a timer"; and the resulting error is TELLABLE APART from a dead
+ * server, or a caller cannot report either honestly.
  *
  * `makeRequest` is spied rather than `fetch` stubbed: the point under test is
  * the helper's own abort wiring, and going through the real `handleRequest`
@@ -94,16 +92,8 @@ describe('requestAPI deadline', () => {
     expect(error).toBeInstanceOf(RequestTimeoutError);
     expect(isRequestTimeout(error)).toBe(true);
     expect(error).not.toBeInstanceOf(ServerConnection.NetworkError);
-    expect((error as RequestTimeoutError).endPoint).toBe('sessions');
-    expect((error as RequestTimeoutError).timeoutMs).toBe(REQUEST_TIMEOUT_MS);
     expect((error as Error).message).toBe(
       'Request to sessions timed out after 1 minute'
-    );
-  });
-
-  it('pluralises the deadline when it exceeds one minute', () => {
-    expect(new RequestTimeoutError('sessions', 120_000).message).toBe(
-      'Request to sessions timed out after 2 minutes'
     );
   });
 
@@ -152,58 +142,6 @@ describe('requestAPI deadline', () => {
     expect(error).toBeInstanceOf(ServerConnection.NetworkError);
     expect(isRequestTimeout(error)).toBe(false);
     expect(jest.getTimerCount()).toBe(0);
-  });
-});
-
-describe('requestAPI with a caller-supplied signal', () => {
-  it('passes the caller signal through untouched and arms no deadline', async () => {
-    const controller = new AbortController();
-    makeRequest.mockImplementation(
-      (_url: string, init: RequestInit) =>
-        new Promise((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => reject(abortError()));
-        })
-    );
-
-    const result = capture(
-      requestAPI('sessions', SETTINGS, { signal: controller.signal })
-    );
-
-    // Identity compared as a boolean rather than through `toBe`: on failure
-    // jest deep-copies both sides to build the diff, and deep-copying a live
-    // `AbortSignal` aborts the node process outright, which would hide the
-    // very regression this line exists to catch.
-    const passed = makeRequest.mock.calls[0][1].signal === controller.signal;
-    expect(passed).toBe(true);
-    expect(jest.getTimerCount()).toBe(0);
-
-    // Well past the default deadline, and the call is still the caller's to
-    // end. This is the escape hatch for the routes whose server-side cost
-    // scales with N - a project disposal is one CLI invocation per
-    // conversation, so no single constant can bound it.
-    jest.advanceTimersByTime(REQUEST_TIMEOUT_MS * 10);
-    await Promise.resolve();
-    expect(makeRequest).toHaveBeenCalledTimes(1);
-
-    controller.abort();
-    const error = await result;
-
-    // The caller's own cancellation is not this helper's timeout. It is a
-    // `NetworkError` like any request that brought no answer, because the
-    // caller holds the controller and reads `signal.aborted` to tell its
-    // own cancellation from a server that died mid-call.
-    expect(isRequestTimeout(error)).toBe(false);
-    expect(error).toBeInstanceOf(ServerConnection.NetworkError);
-    expect(controller.signal.aborted).toBe(true);
-  });
-
-  it('still resolves normally when the caller signal never fires', async () => {
-    const controller = new AbortController();
-    makeRequest.mockResolvedValue(jsonResponse({ ok: true }));
-
-    await expect(
-      requestAPI('sessions', SETTINGS, { signal: controller.signal })
-    ).resolves.toEqual({ ok: true });
   });
 });
 

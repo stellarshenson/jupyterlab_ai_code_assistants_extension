@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -202,11 +203,7 @@ def _tree_assistant(root_pid: int) -> tuple[registry.Provider | None, str | None
     panel reuses a terminal it does not own. Narrowing the candidate list to
     the caller looks free and quietly breaks exactly that.
     """
-    candidates = [
-        provider
-        for provider in _enabled_providers().values()
-        if provider.store.comm_name
-    ]
+    candidates = list(_enabled_providers().values())
     if not candidates:
         return None, None
     queue: list[int] = [root_pid]
@@ -536,17 +533,14 @@ class _ProviderHandler(APIHandler):
         """The provider for ``provider_id``, or None with the response sent."""
         provider = registry.get(provider_id)
         if provider is None:
-            self.set_status(404)
-            self.finish(json.dumps({"error": "provider_unknown"}))
+            self.refuse(404, "provider_unknown")
             return None
         if not _provider_enabled(provider_id):
-            self.set_status(404)
-            self.finish(json.dumps({"error": "provider_disabled"}))
+            self.refuse(404, "provider_disabled")
             return None
         cli_path = provider.cli_path()
         if cli_path is None:
-            self.set_status(503)
-            self.finish(json.dumps({"error": "cli_not_found"}))
+            self.refuse(503, "cli_not_found")
             return None
         self.cli_path = cli_path
         self._resolved = provider.id
@@ -558,14 +552,16 @@ class _ProviderHandler(APIHandler):
         except json.JSONDecodeError:
             body = None
         if not isinstance(body, dict):
-            self.set_status(400)
-            self.finish(json.dumps({"error": "invalid_json"}))
+            self.bad_request("invalid_json")
             return None
         return body
 
-    def bad_request(self, error: str = "invalid_body") -> None:
-        self.set_status(400)
+    def refuse(self, status: int, error: str) -> None:
+        self.set_status(status)
         self.finish(json.dumps({"error": error}))
+
+    def bad_request(self, error: str = "invalid_body") -> None:
+        self.refuse(400, error)
 
     @property
     def to_trash(self) -> bool:
@@ -697,21 +693,19 @@ class RefreshHandler(APIHandler):
         self.finish(json.dumps({**status, "windows": windows}))
 
 
-def _list_with_git_branches(store, root_dir: str) -> list[dict]:
+def _list_with_git_branches(store) -> list[dict]:
     """``store.list_sessions`` with the git branch filled in for every row the
     store left it off. A store whose assistant records the branch in its own
     history emits the key itself; every other row costs one ``git`` call per
     distinct project, here in the executor with the listing, never on the
     event loop."""
-    rows = store.list_sessions(root_dir)
-    cache: dict[str, str | None] = {}
-    for row in rows:
-        if "git_branch" in row:
-            continue
-        project_path = row["project_path"]
-        if project_path not in cache:
-            cache[project_path] = git_branch(project_path)
-        row["git_branch"] = cache[project_path]
+    rows = store.list_sessions()
+    unfilled = [row for row in rows if "git_branch" not in row]
+    paths = {row["project_path"] for row in unfilled}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        branches = dict(zip(paths, pool.map(git_branch, paths)))
+    for row in unfilled:
+        row["git_branch"] = branches[row["project_path"]]
     return rows
 
 
@@ -736,10 +730,9 @@ class SessionsHandler(_ProviderHandler):
         provider = self.resolve(provider_id)
         if provider is None:
             return
-        root_dir = os.path.expanduser(self.settings.get("server_root_dir") or "~")
 
         def listing():
-            rows = _list_with_git_branches(provider.store, str(root_dir))
+            rows = _list_with_git_branches(provider.store)
             # Read once for the whole listing, not once per row, and judged
             # beside it in the executor - see `_live_colours`.
             stored, stale = _live_colours(
@@ -953,8 +946,7 @@ class ColoursHandler(_ProviderHandler):
         self.finish(json.dumps({"colours": colours, "overrides": overrides}))
 
     def _store_unwritable(self) -> None:
-        self.set_status(500)
-        self.finish(json.dumps({"error": "colour_store_unwritable"}))
+        self.refuse(500, "colour_store_unwritable")
 
     @tornado.web.authenticated
     async def get(self, provider_id: str) -> None:
@@ -1168,8 +1160,7 @@ class RenameHandler(_ProviderHandler):
             None, provider.store.project_session_ids, encoded_path
         )
         if known and session_id not in known:
-            self.set_status(404)
-            self.finish(json.dumps({"error": "session_not_found"}))
+            self.refuse(404, "session_not_found")
             return
         stored = await loop.run_in_executor(
             None, provider.store.rename, encoded_path, session_id, name
@@ -1262,8 +1253,7 @@ class MoveHandler(_ProviderHandler):
             None, _move_source, provider, encoded_path, session_id
         )
         if row is None or session_id not in known:
-            self.set_status(404)
-            self.finish(json.dumps({"error": "session_not_found"}))
+            self.refuse(404, "session_not_found")
             return
         project = os.path.realpath(row["project_path"])
         if project == target:
@@ -1272,8 +1262,7 @@ class MoveHandler(_ProviderHandler):
         if await loop.run_in_executor(
             None, _move_is_live, provider, session_id, row.get("session_id"), project
         ):
-            self.set_status(409)
-            self.finish(json.dumps({"error": "session_live"}))
+            self.refuse(409, "session_live")
             return
         # The branch lock: a fork or a new conversation of this provider lands
         # its pin before or after the move, never in the middle of it.
@@ -1383,8 +1372,7 @@ class _LaunchBase(_ProviderHandler):
                 None, provider.store.project_session_ids, encoded_path
             )
             if known and session_id not in known:
-                self.set_status(404)
-                self.finish(json.dumps({"error": "session_not_found"}))
+                self.refuse(404, "session_not_found")
                 return None
 
         try:
@@ -1404,8 +1392,7 @@ class _LaunchBase(_ProviderHandler):
             # outcome - the pre-flight simply cannot see every store's version
             # of "gone" (a project whose whole history directory has been
             # removed enumerates as nothing rather than as a miss).
-            self.set_status(404)
-            self.finish(json.dumps({"error": "session_not_found"}))
+            self.refuse(404, "session_not_found")
             return None
         except LaunchRefused as err:
             # The store refused the launch in words meant for the user (the
@@ -1493,8 +1480,7 @@ class LaunchHandler(_LaunchBase):
 
         terminal_manager = self.settings.get("terminal_manager")
         if terminal_manager is None:
-            self.set_status(503)
-            self.finish(json.dumps({"error": "terminal_service_unavailable"}))
+            self.refuse(503, "terminal_service_unavailable")
             return
 
         if request.session_id:
@@ -1518,21 +1504,9 @@ class LaunchHandler(_LaunchBase):
                 self.finish(json.dumps({"terminal_name": running}))
                 return
 
-        model = terminal_manager.create(
+        terminal_name = terminal_manager.create(
             shell_command=_wrap_with_init(request.argv), cwd=request.project_path
-        )
-        # ``model`` from jupyter_server_terminals is dict-like with at least a
-        # ``name`` field; some versions return an object with a ``.name``
-        # attribute - handle both.
-        terminal_name = (
-            model.get("name")
-            if isinstance(model, dict)
-            else getattr(model, "name", None)
-        )
-        if not isinstance(terminal_name, str):
-            self.set_status(500)
-            self.finish(json.dumps({"error": "terminal_create_failed"}))
-            return
+        )["name"]
         # Mark the pty 1x1, then write the line ``_INIT_WAITER`` reads before
         # its poll. ``create`` returns after every resize terminado makes at
         # the spawn - 0.18.1's ptyprocess sets the size once more from the
@@ -1601,8 +1575,7 @@ class TerminalHandler(_ProviderHandler):
             return
         terminal_manager = self.settings.get("terminal_manager")
         if terminal_manager is None:
-            self.set_status(503)
-            self.finish(json.dumps({"error": "terminal_service_unavailable"}))
+            self.refuse(503, "terminal_service_unavailable")
             return
         # Looked up in the registry rather than through ``get_terminal``, which
         # is get-OR-CREATE in both terminado's NamedTermManager and
@@ -1624,44 +1597,35 @@ class TerminalHandler(_ProviderHandler):
         # tab colours and session identification down without a word.
         terminal = terminal_manager.terminals.get(terminal_name)
         if terminal is None:
-            self.set_status(404)
-            self.finish(json.dumps({"error": "terminal_not_found"}))
+            self.refuse(404, "terminal_not_found")
             return
         ptyproc = getattr(terminal, "ptyproc", None)
         if ptyproc is None or not hasattr(ptyproc, "pid"):
-            self.set_status(500)
-            self.finish(json.dumps({"error": "terminal_has_no_pty"}))
+            self.refuse(500, "terminal_has_no_pty")
             return
         pid = ptyproc.pid
 
         def probe() -> tuple[dict, dict[str, int | None]]:
             found, session_id = _tree_assistant(pid)
             running = found is not None and found.id == provider.id
+            if not running:
+                session_id = None
             # The conversation's own colour, not the row's: a row carries
             # only the project's current conversation, which flips to any
             # newer one, so the store is asked for THIS conversation's
             # default - once per probed terminal, never per row.
-            default = (
-                provider.store.default_colour(session_id)
-                if running and session_id
-                else None
-            )
-            native = {session_id: default} if session_id else None
+            default = provider.store.default_colour(session_id) if session_id else None
             stored, stale = (
-                _live_colours(provider, [session_id], native)
-                if running and session_id
+                _live_colours(provider, [session_id], {session_id: default})
+                if session_id
                 else ({}, {})
             )
             return {
                 "terminal_name": terminal_name,
                 "running": running,
                 "cwds": _terminal_cwds(pid),
-                "session_id": session_id if running else None,
-                "colour": (
-                    _effective_colour(session_id, default, stored)
-                    if running
-                    else None
-                ),
+                "session_id": session_id,
+                "colour": _effective_colour(session_id, default, stored),
             }, stale
 
         payload, stale = await asyncio.get_running_loop().run_in_executor(
@@ -1765,8 +1729,7 @@ class CallbackHandler(_ProviderHandler):
             if not _is_loopback_http(url):
                 break
         if status is None:
-            self.set_status(502)
-            self.finish(json.dumps({"error": "callback_unreachable"}))
+            self.refuse(502, "callback_unreachable")
             return
         self.finish(json.dumps({"status": status}))
 
@@ -1815,65 +1778,34 @@ def setup_route_handlers(web_app) -> None:
     _web_app = web_app
     host_pattern = ".*$"
     base_url = web_app.settings["base_url"]
-    provider = r"([a-z0-9-]+)"
+    provider = "providers/([a-z0-9-]+)"
 
     # Discover here rather than on the first request, so a contract violation -
     # two providers claiming one id - surfaces at server start with a traceback
     # naming both modules, not as a 500 on some later poll.
     registry.providers()
 
+    routes = [
+        ("status", StatusHandler),
+        ("refresh", RefreshHandler),
+        ("events", EventsHandler),
+        ("migrate", MigrateHandler),
+        ("callback", CallbackHandler),
+        (f"{provider}/sessions", SessionsHandler),
+        (f"{provider}/branches", BranchesHandler),
+        (f"{provider}/switch", SwitchHandler),
+        (f"{provider}/favourite", FavouriteHandler),
+        (f"{provider}/colours", ColoursHandler),
+        (f"{provider}/branch", BranchHandler),
+        (f"{provider}/rename", RenameHandler),
+        (f"{provider}/move", MoveHandler),
+        (f"{provider}/launch", LaunchHandler),
+        (f"{provider}/launch-argv", LaunchArgvHandler),
+        (f"{provider}/terminal/([^/]+)", TerminalHandler),
+    ]
     handlers = [
-        (url_path_join(base_url, URL_PREFIX, "status"), StatusHandler),
-        (url_path_join(base_url, URL_PREFIX, "refresh"), RefreshHandler),
-        (url_path_join(base_url, URL_PREFIX, "events"), EventsHandler),
-        (url_path_join(base_url, URL_PREFIX, "migrate"), MigrateHandler),
-        (url_path_join(base_url, URL_PREFIX, "callback"), CallbackHandler),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "sessions"),
-            SessionsHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "branches"),
-            BranchesHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "switch"),
-            SwitchHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "favourite"),
-            FavouriteHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "colours"),
-            ColoursHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "branch"),
-            BranchHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "rename"),
-            RenameHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "move"),
-            MoveHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "launch"),
-            LaunchHandler,
-        ),
-        (
-            url_path_join(base_url, URL_PREFIX, "providers", provider, "launch-argv"),
-            LaunchArgvHandler,
-        ),
-        (
-            url_path_join(
-                base_url, URL_PREFIX, "providers", provider, "terminal", r"([^/]+)"
-            ),
-            TerminalHandler,
-        ),
+        (url_path_join(base_url, URL_PREFIX, path), handler)
+        for path, handler in routes
     ]
 
     web_app.add_handlers(host_pattern, handlers)

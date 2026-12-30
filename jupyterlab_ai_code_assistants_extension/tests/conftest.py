@@ -66,7 +66,7 @@ def scratch_stores(tmp_path, monkeypatch):
     # The background-agent roster is the only listing path that shells out;
     # its refresh is stubbed and the shared snapshot state reset per test.
     monkeypatch.setattr(claude_provider, "bg_agents", lambda binary=None: {})
-    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", lambda binary=None: {})
+    monkeypatch.setattr(claude_provider, "_bg_agents_refresh", lambda: {})
     monkeypatch.setattr(claude_provider, "bg_agents_cached", lambda: {})
     monkeypatch.setattr(claude_provider, "_bg_agents_cache", None)
     monkeypatch.setattr(claude_provider, "_bg_agents_epoch", 0)

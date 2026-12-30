@@ -9,7 +9,9 @@ import {
   PLUGIN_ID,
   STATUS_URL,
   openPanelTab,
+  openRowMenu,
   panelId,
+  saveSetting,
   setProviderEnabled,
   waitForApplication
 } from './shared';
@@ -47,36 +49,7 @@ async function setLaunchMode(
   modeId: string,
   value: boolean | string
 ): Promise<void> {
-  await page.evaluate(
-    async (args: {
-      pluginId: string;
-      key: string;
-      value: boolean | string;
-    }) => {
-      const registry = await (window as any).galata.getPlugin(
-        '@jupyterlab/apputils-extension:settings'
-      );
-      await registry.set(args.pluginId, args.key, args.value);
-    },
-    {
-      pluginId: PLUGIN_ID,
-      key: `providers.${providerId}.${modeId}`,
-      value
-    }
-  );
-}
-
-/** Right-click a row by the text it carries and return its context menu. */
-async function openRowMenu(page: any, rowText: string) {
-  const row = page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', { hasText: rowText })
-    .first();
-  await expect(row).toBeVisible({ timeout: 15000 });
-  await row.click({ button: 'right' });
-  const menu = page.locator(MENU);
-  await expect(menu).toBeVisible();
-  return menu;
+  await saveSetting(page, `providers.${providerId}.${modeId}`, value);
 }
 
 test('DEF-41 - a name too wide for the sidebar does not clip its badges', async ({
@@ -1039,6 +1012,9 @@ test('DEF-PANE-419-FB-OUTAGE - Show in File Browser names a lost connection', as
 test('DEF-PANE-420-POST-PAGE - the Launcher tile names a lost connection when only the launch POST gets a page', async ({
   page
 }) => {
+  // Seven toasts of 4 s each, one after the other.
+  test.setTimeout(120000);
+
   await page.goto();
 
   // Only the sibling's launch request is answered here; every other request

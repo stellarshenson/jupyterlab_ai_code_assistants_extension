@@ -6,7 +6,7 @@ import * as path from 'path';
 import { expect, test } from '@jupyterlab/galata';
 import type { IJupyterLabPageFixture } from '@jupyterlab/galata';
 
-import { openPanelTab, panelId, waitForApplication } from './shared';
+import { openPanelTab, panelId, shotPath, waitForApplication } from './shared';
 
 /**
  * A session under remote control shows a brand-coloured dot, with no halo and
@@ -21,9 +21,8 @@ import { openPanelTab, panelId, waitForApplication } from './shared';
  * The dot is real, not a probe element. It is drawn for the seeded "branchy"
  * project, whose fixture carries a remote-control record - a live pid and a
  * bridge id - so the panel takes the same branch it takes in production. A
- * launched session cannot stand in for it: the suite's assistants are shell
- * stubs, and the record that marks a session remote-controlled is Claude's own
- * to write.
+ * launched session cannot stand in for it: the pid file the stub `claude`
+ * writes carries no bridge id.
  *
  * The live-dot guard strips the remote class in the page and reads the same
  * element again: the green fill and the glow must come back unchanged, which
@@ -51,9 +50,6 @@ const BRAND = 'rgb(100, 181, 246)';
 const BRAND_LIGHT = 'rgb(25, 118, 210)';
 /** md-green-500, the live dot's fill on both stock themes. */
 const GREEN = 'rgb(76, 175, 80)';
-
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
 /** Dot centre minus the name text's CSS `middle` (baseline - x-height / 2)
  * and dot centre minus the row's centre, in px, read from the rendered row,
@@ -130,30 +126,30 @@ test('the remote-control dot is the brand colour with no halo, and the live dot 
   const halo = dot.locator('.jp-AiAssistantsPanel-dotHalo');
   expect(await halo.boundingBox()).toBeNull();
 
-  const read = async () =>
-    await dot.evaluate(el => ({
-      isLight: document.body.getAttribute('data-jp-theme-light'),
-      filter: getComputedStyle(el).filter,
-      fill: getComputedStyle(
-        el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
-      ).fill
-    }));
-
-  // The live-dot guard: drop the remote class, read the element, then put it
-  // back so the next theme sees the remote dot again.
-  const readAsLive = async () => {
-    const live = await dot.evaluate(el => {
-      el.classList.remove('jp-AiAssistantsPanel-dotRemote');
-      return {
-        filter: getComputedStyle(el).filter,
-        fill: getComputedStyle(
-          el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
-        ).fill
-      };
-    });
-    await dot.evaluate((el, cls) => el.classList.add(cls), REMOTE);
-    return live;
-  };
+  // Lookup and reading in one evaluate, for the reason dotOffset gives. `live`
+  // is the live-dot guard: the remote class is off for the reading only.
+  const dotSelector = `${PANEL} .jp-AiAssistantsPanel-row[data-encoded-path="${await row.getAttribute('data-encoded-path')}"] ${DOT}`;
+  const read = async (live = false) =>
+    await page.evaluate(
+      ({ selector, live, remote }) => {
+        const el = document.querySelector(selector)!;
+        if (live) {
+          el.classList.remove(remote);
+        }
+        const style = {
+          isLight: document.body.getAttribute('data-jp-theme-light'),
+          filter: getComputedStyle(el).filter,
+          fill: getComputedStyle(
+            el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
+          ).fill
+        };
+        if (live) {
+          el.classList.add(remote);
+        }
+        return style;
+      },
+      { selector: dotSelector, live, remote: REMOTE }
+    );
 
   await page.theme.setTheme('JupyterLab Dark');
   const dark = await read();
@@ -164,7 +160,7 @@ test('the remote-control dot is the brand colour with no halo, and the live dot 
   expect(dark.filter).toBe('none');
   await panel.screenshot({ path: shotPath('remote-dot-dark') });
 
-  const darkLive = await readAsLive();
+  const darkLive = await read(true);
   expect(darkLive.fill).toBe(GREEN);
   // One pass, in the dot's own colour - the live dot is untouched.
   expect(darkLive.filter.match(/drop-shadow/g)).toHaveLength(1);
@@ -177,7 +173,7 @@ test('the remote-control dot is the brand colour with no halo, and the live dot 
   expect(light.filter).toBe('none');
   await panel.screenshot({ path: shotPath('remote-dot-light') });
 
-  const lightLive = await readAsLive();
+  const lightLive = await read(true);
   expect(lightLive.fill).toBe(GREEN);
   // Three mint passes: the live dot's light-theme glow is untouched too.
   expect(lightLive.filter.match(/drop-shadow/g)).toHaveLength(3);
@@ -464,20 +460,25 @@ test('a live Codex process keeps the green dot and its halo on both themes', asy
       'A Codex session is active in this project'
     );
 
+    // Lookup and reading in one evaluate, for the reason dotOffset gives.
+    const dotSelector = `#${panelId('codex')} .jp-AiAssistantsPanel-row[data-encoded-path="${await row.getAttribute('data-encoded-path')}"] ${DOT}`;
     const read = async () =>
-      await dot.evaluate(el => ({
-        isLight: document.body.getAttribute('data-jp-theme-light'),
-        filter: getComputedStyle(el).filter,
-        fill: getComputedStyle(
-          el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
-        ).fill,
-        halo: (() => {
-          const box = (
-            el.querySelector('.jp-AiAssistantsPanel-dotHalo') as Element
-          ).getBoundingClientRect();
-          return [Math.round(box.width), Math.round(box.height)];
-        })()
-      }));
+      await page.evaluate(selector => {
+        const el = document.querySelector(selector)!;
+        return {
+          isLight: document.body.getAttribute('data-jp-theme-light'),
+          filter: getComputedStyle(el).filter,
+          fill: getComputedStyle(
+            el.querySelector('.jp-AiAssistantsPanel-dotGlyph') as Element
+          ).fill,
+          halo: (() => {
+            const box = (
+              el.querySelector('.jp-AiAssistantsPanel-dotHalo') as Element
+            ).getBoundingClientRect();
+            return [Math.round(box.width), Math.round(box.height)];
+          })()
+        };
+      }, dotSelector);
 
     await page.theme.setTheme('JupyterLab Dark');
     const dark = await read();

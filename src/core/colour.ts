@@ -207,8 +207,8 @@ export class ColourStore {
    * The ceiling is per request, so K ops queued behind a dead server wait K
    * times it, not it.
    *
-   * An op must never call `load`, `set`, `forget` or `inherit` - it would wait
-   * on a chain that is waiting on it. */
+   * An op must never call `load`, `set` or `forget` - it would wait on a
+   * chain that is waiting on it. */
   private _run<T>(op: () => Promise<T>): Promise<T> {
     const result = this._chain.then(op);
     const settled = () => undefined;
@@ -237,8 +237,7 @@ export class ColourStore {
     }
   }
 
-  /** Record a colour as this conversation's own. Passing null drops the entry,
-   * which is also how a deleted conversation leaves no orphan key behind.
+  /** Record a colour as this conversation's own.
    *
    * Answers whether the store now HOLDS the colour, which is what the capture
    * of a colour picked on a tab gates its repaint on - see `_captureColour`.
@@ -251,11 +250,21 @@ export class ColourStore {
    *
    * "Did not throw" is not the test - the answer carries the whole store, so
    * it is checked for the value that was just written. A server that accepted
-   * the request and then failed to persist it would otherwise be believed. */
-  async set(sessionId: string, colour: string | null): Promise<boolean> {
-    if (!sessionId) {
-      return false;
-    }
+   * the request and then failed to persist it would otherwise be believed.
+   *
+   * `handSet` false records a colour inherited at `/clear`. The terminal
+   * process survives `/clear` and starts reporting a NEW conversation id, so
+   * the replacement has no colour of its own. It continues the conversation it
+   * replaced, not a new branch, and takes that conversation's effective colour
+   * over - whether the colour was picked on the tab or chosen by the
+   * assistant. It is an override only when the answer names it as one, so
+   * `isOverride` leaves it out of the release affordance exactly as a fork's
+   * inherited tint is left out. */
+  async set(
+    sessionId: string,
+    colour: string,
+    handSet = true
+  ): Promise<boolean> {
     const ids = [sessionId];
     // Marked before the op is queued, not inside it - the queue window is part
     // of the window in which no release may be offered. See `isPending`.
@@ -271,76 +280,18 @@ export class ColourStore {
             body: JSON.stringify({
               session_id: sessionId,
               colour,
-              hand_set: true
-            })
-          }
-        );
-        if ((data.colours ?? {})[sessionId] !== (colour ?? undefined)) {
-          return false;
-        }
-        // Only this conversation's entry is taken from the answer. The rest of
-        // the map is a snapshot of a moment this caller did not order, and a
-        // reload is how the caller orders one.
-        if (colour) {
-          this._colours.set(sessionId, colour);
-        } else {
-          this._colours.delete(sessionId);
-        }
-        this._overrides.delete(sessionId);
-        if (colour) {
-          this._overrides.add(sessionId);
-        }
-        return true;
-      } catch (_err) {
-        return false;
-      } finally {
-        this._closeWrite(ids);
-      }
-    });
-  }
-
-  /** Record a colour inherited at `/clear`.
-   *
-   * The terminal process survives `/clear` and starts reporting a NEW
-   * conversation id, so the replacement has no colour of its own. It continues
-   * the conversation it replaced, not a new branch, and takes that
-   * conversation's effective colour over - whether the colour was picked on
-   * the tab or chosen by the assistant. `hand_set` false is what records the
-   * origin: an inherited entry, never a hand-set override, so `isOverride`
-   * leaves it out of the release affordance exactly as a fork's inherited tint
-   * is left out.
-   *
-   * The cache is reconciled from the answer the same way `set` reconciles this
-   * one id: the colour when the answer carries it, and the id in `_overrides`
-   * only when the answer names it there. Answers false when the answer does
-   * not carry the colour. */
-  async inherit(sessionId: string, colour: string): Promise<boolean> {
-    if (!sessionId) {
-      return false;
-    }
-    const ids = [sessionId];
-    // Marked before the op is queued, not inside it - see `isPending`.
-    this._openWrite(ids);
-    return this._run(async () => {
-      try {
-        const data = await requestProvider<IColourStoreResponse>(
-          this._providerId,
-          'colours',
-          this._serverSettings,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              session_id: sessionId,
-              colour,
-              hand_set: false
+              hand_set: handSet
             })
           }
         );
         if ((data.colours ?? {})[sessionId] !== colour) {
           return false;
         }
+        // Only this conversation's entry is taken from the answer. The rest of
+        // the map is a snapshot of a moment this caller did not order, and a
+        // reload is how the caller orders one.
         this._colours.set(sessionId, colour);
-        if ((data.overrides ?? []).includes(sessionId)) {
+        if (handSet || (data.overrides ?? []).includes(sessionId)) {
           this._overrides.add(sessionId);
         } else {
           this._overrides.delete(sessionId);

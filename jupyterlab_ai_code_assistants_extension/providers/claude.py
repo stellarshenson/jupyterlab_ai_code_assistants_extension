@@ -103,33 +103,6 @@ REMOTE_CONTROL_FRESH_MS = 3_600_000  # 1 hour
 # poll must never hang on a wedged CLI - on timeout the panel degrades to "no
 # background agents", which is the safe direction: a plain ``--resume``.
 BG_AGENTS_TIMEOUT_S = 5.0
-# Policy: only the sessions listing (polled every 30s by the panel) starts a
-# background refresh; the context menu serves an existing snapshot as is and
-# refreshes synchronously only when none exists. A snapshot at most this old is
-# fresh, served as is and starts nothing; a stale one is served immediately
-# while ONE background refresh starts; only an absent snapshot refreshes
-# synchronously. This threshold is the largest that keeps every served
-# snapshot within BG_AGENTS_CACHE_MAX_AGE_S: a poll finding the snapshot fresh
-# at age a starts no refresh, the next poll 30s later serves age a + 30 and
-# starts a refresh that may take up to BG_AGENTS_TIMEOUT_S (5s), so reads
-# during that refresh serve up to a + 30 + 5 = a + 35. Only a = 0 stays within
-# 35s, so the threshold is 0.0s: every snapshot older than the read's instant
-# is stale, and every such listing read starts the background refresh
-# (single-flight coalesces concurrent reads). The bound assumes the 30s poll
-# keeps running and a refresh completes within BG_AGENTS_TIMEOUT_S plus small
-# scheduling slack (a subprocess timeout can return a few milliseconds past
-# the ceiling); after a long idle the first listing read serves the stale
-# snapshot once and starts the refresh for the next listing poll.
-BG_AGENTS_STALE_AFTER_S = 0.0
-# Oldest snapshot a read serves while the 30s poll keeps running and each
-# refresh completes within BG_AGENTS_TIMEOUT_S: one 30s poll interval plus the
-# 5s refresh ceiling (35s), for a read that lands while a refresh started at
-# the poll is still running; a refresh that overruns the ceiling by scheduling
-# slack extends that read's age by the overrun. With
-# BG_AGENTS_STALE_AFTER_S = 0, a stale listing read that starts a refresh is
-# the first one after the stamp (the 30s poll guarantees one within 30s), so
-# the old snapshot it serves is at most 30s old.
-BG_AGENTS_CACHE_MAX_AGE_S = 35.0
 # Ceiling on ``claude stop <short>`` (measured 0.55s). A stop that has not
 # answered by then is treated as failed, and the launch attaches instead.
 BG_STOP_TIMEOUT_S = 10.0
@@ -507,11 +480,14 @@ def _walk_decode(current: Path, remaining: list[str], depth: int) -> str | None:
         children = list(current.iterdir())
     except OSError:
         return None
+    # By name first: is_dir() costs a stat per child.
+    by_name: dict[str, list[Path]] = {}
+    for child in children:
+        by_name.setdefault(_encode_path(child.name), []).append(child)
     for k in range(len(remaining), 0, -1):
-        target = "-".join(remaining[:k])
-        for child in children:
+        for child in by_name.get("-".join(remaining[:k]), []):
             try:
-                if not child.is_dir() or _encode_path(child.name) != target:
+                if not child.is_dir():
                     continue
             except OSError:
                 continue
@@ -538,11 +514,12 @@ def _decode_dirname(name: str) -> str:
 
 # Parsed ``sessions/<pid>.json`` fields: ``root -> path -> (mtime_ns, size,
 # fields)``. The directory holds tens of thousands of records that rarely
-# move, so the shared scan in ``_pid_record_fields_cached`` stats each file and
-# parses only the ones whose (mtime, size) changed. The pid maps and the
-# conversation-liveness check both read these fields instead of parsing again;
-# their liveness and freshness decisions are still recomputed from the cached
-# fields on every call, because either can change while the file stands still.
+# move, so the shared scan in ``_pid_record_fields_cached`` stats each file it
+# visits and parses only the ones whose (mtime, size) changed. The pid maps and
+# the conversation-liveness check both read these fields instead of parsing
+# again; their liveness and freshness decisions are still recomputed from the
+# cached fields on every call, because either can change while the file stands
+# still.
 # Entries are dropped on every scan for files that no longer exist.
 _pid_record_cache: dict[str, dict[str, tuple[int, int, object]]] = {}
 # Serialises scans across executor threads: a concurrent listing or liveness
@@ -581,8 +558,10 @@ def _pid_record_fields(data: dict) -> tuple:
     )
 
 
-def _pid_record_fields_cached(root: Path) -> list[tuple] | None:
-    """Every parsed ``sessions/*.json`` record's cached fields, under one lock.
+def _pid_record_fields_cached(
+    root: Path, live_only: bool = False
+) -> list[tuple] | None:
+    """The parsed ``sessions/*.json`` records' cached fields, under one lock.
 
     The shared scan behind :func:`_pid_maps` and :func:`_conversation_is_live`:
     each directory entry ending in ``.json`` - dotfiles included, the same set
@@ -590,6 +569,13 @@ def _pid_record_fields_cached(root: Path) -> list[tuple] | None:
     ``root`` when ``(st_mtime_ns, st_size)`` still match, parsed and memoised
     when new or changed, and dropped when its file vanished. Malformed or
     non-dict records are memoised as ``None`` and left out of the result.
+
+    ``live_only`` skips, before the stat, a file whose name is a dead pid:
+    Claude names the file after the pid it records and never prunes the
+    directory, so nearly all of them are dead (DEF-SERV-428-PID-SCAN). A
+    skipped file keeps its memo entry for the next full scan. A name that is
+    not a number is always visited.
+
     Returns ``None`` and clears the memo for ``root`` when the sessions
     directory is missing or cannot be scanned.
     """
@@ -611,6 +597,9 @@ def _pid_record_fields_cached(root: Path) -> list[tuple] | None:
         for entry in entries:
             path_key = entry.path
             seen.add(path_key)
+            stem = entry.name.removesuffix(".json")
+            if live_only and stem.isdecimal() and not pid_alive(int(stem)):
+                continue
             try:
                 st = entry.stat()
             except OSError:
@@ -635,7 +624,7 @@ def _pid_record_fields_cached(root: Path) -> list[tuple] | None:
 
 
 def _pid_maps(
-    root: Path,
+    root: Path, live_only: bool = False
 ) -> tuple[dict[str, dict], dict[str, list[dict]]]:
     """Build the session-state and live-terminal maps in one pass.
 
@@ -644,11 +633,12 @@ def _pid_maps(
     up or dropped, and an unchanged one is never parsed again. Both maps apply
     the same field checks as before, and their derived decisions (pid liveness,
     Linux process identity, bridge freshness) are taken per call from the
-    cached fields.
+    cached fields. ``live_only`` leaves the records of dead pids unread: the
+    live-terminal map is the same, the state map lacks what only they name.
     """
     states: dict[str, dict] = {}
     live_by_cwd: dict[str, list[dict]] = {}
-    records = _pid_record_fields_cached(root)
+    records = _pid_record_fields_cached(root, live_only)
     if records is None:
         return states, live_by_cwd
     now_ms = int(time.time() * 1000)
@@ -759,7 +749,7 @@ def _live_terminal_by_cwd(root: Path) -> dict[str, list[dict]]:
     one project can have several live terminals and every conversation they
     run has to stay out of Clean Up (DEF-SERV-358).
     """
-    return _pid_maps(root)[1]
+    return _pid_maps(root, live_only=True)[1]
 
 
 def _live_conversations(
@@ -886,7 +876,7 @@ _bg_agents_refreshing = False
 _bg_agents_lock = threading.Lock()
 
 
-def _bg_agents_refresh(binary: str | None = None) -> dict[str, str]:
+def _bg_agents_refresh() -> dict[str, str]:
     """Spawn ``bg_agents()`` synchronously and stamp the snapshot.
 
     Called for an absent snapshot by either reader and by the background
@@ -897,7 +887,7 @@ def _bg_agents_refresh(binary: str | None = None) -> dict[str, str]:
     global _bg_agents_cache
     with _bg_agents_lock:
         epoch = _bg_agents_epoch
-    result = bg_agents(binary)
+    result = bg_agents()
     with _bg_agents_lock:
         if epoch == _bg_agents_epoch:
             _bg_agents_cache = (time.monotonic(), result)
@@ -945,25 +935,16 @@ def _bg_agents_start_refresh() -> threading.Thread | None:
 def bg_agents_cached() -> dict[str, str]:
     """``bg_agents()`` for the sessions listing, served from the shared snapshot.
 
-    Only the sessions listing - polled every 30s by the panel - calls this, so
-    it alone triggers a background refresh. A fresh snapshot (age at most
-    BG_AGENTS_STALE_AFTER_S = 0s: stamped at the read's own instant) is served
-    as is and starts nothing; a stale one is served immediately while ONE
-    background refresh starts; only an absent snapshot refreshes synchronously.
-    While the 30s poll keeps running and each refresh completes within
-    BG_AGENTS_TIMEOUT_S plus small scheduling slack, this keeps every served
-    snapshot within BG_AGENTS_CACHE_MAX_AGE_S (35s): the stale read that starts
-    a refresh is the first listing read after the stamp, at most 30s later,
-    and a read landing while its refresh runs serves at most 30 + 5 = 35s.
-    After a long idle the first
-    listing read serves the stale snapshot once and starts the refresh for the
-    next listing poll. The context menu reads ``_bg_agents_cache`` directly
-    and never calls this, so it starts no background refresh.
+    An absent snapshot refreshes synchronously; one stamped before this read is
+    served at once while ONE background refresh starts. Only the listing, which
+    the panel polls every 30s, starts refreshes - the context menu reads
+    ``_bg_agents_cache`` as is - so with the BG_AGENTS_TIMEOUT_S ceiling (5s) a
+    marker is at most 35s old while the poll runs.
     """
     snapshot = _bg_agents_cache
     if snapshot is None:
         return _bg_agents_refresh()
-    if time.monotonic() - snapshot[0] > BG_AGENTS_STALE_AFTER_S:
+    if time.monotonic() > snapshot[0]:
         _bg_agents_start_refresh()
     return snapshot[1]
 
@@ -1025,7 +1006,7 @@ def _parse_attach_id(cmdline: bytes) -> str | None:
     must look like an id, so a prompt that merely contains the word cannot be
     mistaken for one.
     """
-    args = [p.decode("utf-8", "replace") for p in cmdline.split(b"\x00") if p]
+    args = cmdline_args(cmdline)
     if len(args) < 3 or args[1] != "attach":
         return None
     return args[2] if _ATTACH_ID_RE.fullmatch(args[2]) else None
@@ -1090,10 +1071,10 @@ def _conversation_is_live(session_id: str) -> bool:
 
     Shares :func:`_pid_record_fields_cached` with the pid maps, so an unchanged
     record is parsed at most once across both and a warm call parses nothing;
-    pid liveness is still checked per call. Every record counts whatever its
-    entrypoint, cwd or session-id shape, wider than the maps' filters.
+    pid liveness is still checked per call. Every live record counts whatever
+    its entrypoint, cwd or session-id shape, wider than the maps' filters.
     """
-    records = _pid_record_fields_cached(claude_dir())
+    records = _pid_record_fields_cached(claude_dir(), live_only=True)
     if records is None:
         return False
     for _cwd, _updated_at, pid, _name, _bridge, _entrypoint, recorded_id in records:
@@ -1268,8 +1249,6 @@ def make_continuable(session_id: str) -> int:
 
 class ClaudeStore(SessionStore):
     """``~/.claude/projects`` as a session store."""
-
-    comm_name = CLI_BINARY
 
     # -- paths -----------------------------------------------------------
 
@@ -1490,13 +1469,8 @@ class ClaudeStore(SessionStore):
 
     # -- listing ---------------------------------------------------------
 
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
-        """One row per project folder, newest first.
-
-        ``root_dir`` is ignored: Claude's store is global, and a conversation
-        held outside the directory Jupyter serves is still worth resuming - the
-        panel only loses the ability to reveal it in the file browser.
-        """
+    def list_sessions(self) -> list[dict]:
+        """One row per project folder, newest first."""
         projects_dir = self._projects_root()
         if not projects_dir.is_dir():
             return []
@@ -1589,22 +1563,15 @@ class ClaudeStore(SessionStore):
         # started before a rename keeps its old folder. The canonical row is the
         # one whose folder name matches the encoding of the path; failing that,
         # the more recent one.
+        def rank(row: dict) -> tuple[bool, int]:
+            canonical = row["encoded_path"] == _encode_path(row["project_path"])
+            return canonical, row["file_mtime"]
+
         by_path: dict[str, dict] = {}
         for row in rows:
-            path = row["project_path"]
-            previous = by_path.get(path)
-            if previous is None:
-                by_path[path] = row
-                continue
-            canonical = _encode_path(path)
-            is_canonical = row["encoded_path"] == canonical
-            was_canonical = previous["encoded_path"] == canonical
-            if is_canonical and not was_canonical:
-                by_path[path] = row
-            elif is_canonical == was_canonical and (
-                row["file_mtime"] > previous["file_mtime"]
-            ):
-                by_path[path] = row
+            previous = by_path.get(row["project_path"])
+            if previous is None or rank(row) > rank(previous):
+                by_path[row["project_path"]] = row
 
         deduped = list(by_path.values())
         deduped.sort(key=lambda r: r["file_mtime"], reverse=True)
@@ -2110,13 +2077,15 @@ class ClaudeStore(SessionStore):
         reachable through the agent and through nothing else. Only an open
         stops an agent - a new conversation has no agent yet.
         """
-        attach_id: str | None = None
         if session_id:
             attach_id = bg_agents(cli_path).get(session_id)
-            if attach_id and stop_bg_agent(cli_path, attach_id, session_id):
-                attach_id = None
-
-        if session_id and not attach_id:
+            if attach_id and not stop_bg_agent(cli_path, attach_id, session_id):
+                # ``attach`` takes no options - it answers an extra argument with
+                # "warning: extra arguments ignored". The running agent already
+                # owns its permission mode, so passing it would print that
+                # warning into the user's terminal and promise something it
+                # never did.
+                return [cli_path, "attach", attach_id]
             # Makes the conversation SELECTABLE by `claude -c`, which a
             # compacted one is not. It no longer makes it selected: the repair
             # carries the old mtime across (see ``ensure_continuable``), so
@@ -2128,21 +2097,11 @@ class ClaudeStore(SessionStore):
             # through `-c`, so that path is excluded here rather than left to
             # the liveness check inside.
             make_continuable(session_id)
-
-        if attach_id:
-            argv = [cli_path, "attach", attach_id]
-        elif session_id:
             argv = [cli_path, "--resume", session_id]
         elif new_session_id:
             argv = [cli_path, "--session-id", new_session_id]
         else:
             argv = [cli_path]
-        # ``attach`` takes no options - it answers an extra argument with
-        # "warning: extra arguments ignored". The running agent already owns its
-        # permission mode, so passing it would print that warning into the
-        # user's terminal and promise something it never did.
-        if attach_id:
-            return argv
         if mode == MODE_SKIP_PERMISSIONS:
             argv.append("--dangerously-skip-permissions")
         return argv
@@ -2182,10 +2141,8 @@ class ClaudeStore(SessionStore):
         is self-identifying and mutually exclusive with the flags below, so
         checking it first changes no other path.
         """
-        try:
-            with open(f"/proc/{pid}/cmdline", "rb") as fh:
-                cmdline = fh.read()
-        except OSError:
+        cmdline = process_cmdline(pid)
+        if cmdline is None:
             return None
         short = _parse_attach_id(cmdline)
         attached = _expand_short_session_id(short) if short else None

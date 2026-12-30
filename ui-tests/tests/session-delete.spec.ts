@@ -28,10 +28,7 @@ import {
  */
 test.use({ autoGoto: false, waitForApplication });
 
-const PORT =
-  process.env.JUPYTER_TEST_PORT || process.env.JLAB_TEST_PORT || '8888';
-const SCRATCH =
-  process.env.JLAB_TEST_SCRATCH || path.join(__dirname, '..', '.scratch', PORT);
+const SCRATCH = String(process.env.JLAB_TEST_SCRATCH);
 const HOME = path.join(SCRATCH, 'home');
 const PROJECTS = path.join(HOME, '.claude', 'projects');
 const TRASH = path.join(HOME, '.local', 'share', 'Trash');

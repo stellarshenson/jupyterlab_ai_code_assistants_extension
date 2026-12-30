@@ -1,6 +1,6 @@
 import { ILabShell, JupyterFrontEnd } from '@jupyterlab/application';
 import { Dialog, Notification } from '@jupyterlab/apputils';
-import { TranslationBundle, nullTranslator } from '@jupyterlab/translation';
+import { TranslationBundle } from '@jupyterlab/translation';
 import { ServerConnection } from '@jupyterlab/services';
 import { ITerminalTracker } from '@jupyterlab/terminal';
 import { IColourfulTabs } from '@stellarshenson/jupyterlab-colourful-tab-extension';
@@ -49,7 +49,7 @@ function tabColourOwner(tabs: IColourfulTabs | null): TabColourOwner | null {
 
 /** Said once per page, not once per provider: every assistant panel builds a
  * manager against the same companion, so the latch is what keeps one missing
- * upgrade from printing the same line four times. */
+ * upgrade from repeating the same line. */
 let warnedLegacyCompanion = false;
 
 /** An installed companion too old to carry the ownership API. Loud because the
@@ -289,9 +289,6 @@ export class TerminalManager {
     this._colours = options.colourStore;
     this._tracker = options.terminalTracker;
     this._serverSettings = options.serverSettings;
-    this._trans =
-      options.trans ??
-      nullTranslator.load('jupyterlab_ai_code_assistants_extension');
 
     // This narrowing decides whether the extension tints at all. Against a
     // companion with no ownership API it paints nothing: a colour the user
@@ -349,16 +346,14 @@ export class TerminalManager {
   async openSession(
     session: ISession,
     mode: string | undefined,
-    sessionId?: string,
-    spinner?: number
+    sessionId: string | undefined,
+    spinner: number
   ): Promise<void> {
     const wanted = sessionId ?? session.session_id;
-    const key = this._key(session.project_path, wanted);
+    const key = `${session.project_path}\n${wanted}`;
     const inFlight = this._pending.get(key);
     if (inFlight) {
-      if (inFlight.spinner !== undefined && spinner !== undefined) {
-        spinnerJoins.set(inFlight.spinner, spinner);
-      }
+      spinnerJoins.set(inFlight.spinner, spinner);
       return inFlight.promise.catch(() =>
         this.openSession(session, mode, sessionId, spinner)
       );
@@ -366,9 +361,7 @@ export class TerminalManager {
     const promise = this._doOpenSession(session, mode, wanted, spinner).finally(
       () => {
         this._pending.delete(key);
-        if (spinner !== undefined) {
-          spinnerJoins.delete(spinner);
-        }
+        spinnerJoins.delete(spinner);
       }
     );
     this._pending.set(key, { promise, spinner });
@@ -413,7 +406,7 @@ export class TerminalManager {
     session: ISession,
     mode: string | undefined,
     wanted: string,
-    spinner: number | undefined
+    spinner: number
   ): Promise<void> {
     // 1. Microcache - the most recent terminal of this project, reused only
     // when it carries the wanted conversation.
@@ -427,14 +420,8 @@ export class TerminalManager {
     // this project.
     const found = await this.findForSession(wanted, session.project_path);
     if (found) {
-      // Tag with the OBSERVED conversation, so a later reuse trusts a
-      // confirmed identity rather than a wish.
-      this._byProject.set(session.project_path, {
-        widget: found.widget,
-        sessionId: found.runningId ?? undefined
-      });
-      this._wireDisposal(session.project_path, found.widget);
-      this.focus(found.widget, spinner);
+      this.remember(session.project_path, found, wanted);
+      this.focus(found, spinner);
       return;
     }
 
@@ -458,84 +445,68 @@ export class TerminalManager {
    * tagged with `tagSessionId` in the microcache, so a later click on the row
    * that conversation now belongs to reuses this very terminal.
    *
-   * `spinner` is the token of the click this launch belongs to. The launch
-   * joins that click's spinner instead of beginning its own, so the user sees
-   * one dialog from the click to the terminal, and a click the user hid stays
-   * hidden and its terminal opens behind the current tab - unless a later
+   * `spinner` is the token of the click this launch belongs to, so the user
+   * sees one dialog from the click to the terminal, and a click the user hid
+   * stays hidden and its terminal opens behind the current tab - unless a later
    * click joins the open this launch belongs to and that click's dialog closes
    * on its own (DEF-PANE-341).
    */
   async launch(
     request: ILaunchRequest,
-    tagSessionId?: string,
-    spinner?: number
+    tagSessionId: string | undefined,
+    spinner: number
   ): Promise<any> {
-    const own =
-      spinner === undefined
-        ? beginSpinner(
-            this._trans.__('Opening %1', this._descriptor.label),
-            this._trans
-          )
-        : undefined;
+    const launched = await requestProvider<ILaunchResponse>(
+      this._descriptor.id,
+      'launch',
+      this._serverSettings,
+      { method: 'POST', body: JSON.stringify(request) }
+    );
+    const name = launched.terminal_name;
+    // The tab in front before the terminal opens, which a Hide puts back in
+    // front. With no current widget - a Launcher added while the dialog is
+    // up is never made current, as the dialog stops its focus - it is the
+    // front tab of the first tab bar, the bar JupyterLab adds the terminal
+    // to (DEF-PANE-412).
+    const shell = this._app.shell as ILabShell;
+    const first = shell.currentWidget ?? shell.widgets('main').next().value;
+    const front = first && shell.getMainAreaTabBar(first)?.currentTitle?.owner;
+    // `terminal:open` shows the new terminal's tab and moves the focus into
+    // it before it returns. When the user has hidden this action's dialog,
+    // that focus is stopped before the shell sees it, as JupyterLab's Dialog
+    // stops focus that leaves it, so the user's widget stays the current one.
+    // The focus goes back to the element it left once the user's tab is
+    // shown again (DEF-PANE-339).
+    let left = null as HTMLElement | null;
+    const keep = (event: FocusEvent): void => {
+      const target = event.target as HTMLElement;
+      if (
+        spinnerHidden(spinner) &&
+        this._liveTerminals().some(
+          w => w.content?.session?.name === name && w.node.contains(target)
+        )
+      ) {
+        event.stopPropagation();
+        left = event.relatedTarget as HTMLElement | null;
+        target.blur();
+      }
+    };
+    document.addEventListener('focus', keep, true);
+    let widget: any;
     try {
-      const launched = await requestProvider<ILaunchResponse>(
-        this._descriptor.id,
-        'launch',
-        this._serverSettings,
-        { method: 'POST', body: JSON.stringify(request) }
-      );
-      const token = spinner ?? own!;
-      const name = launched.terminal_name;
-      // The tab in front before the terminal opens, which a Hide puts back in
-      // front. With no current widget - a Launcher added while the dialog is
-      // up is never made current, as the dialog stops its focus - it is the
-      // front tab of the first tab bar, the bar JupyterLab adds the terminal
-      // to (DEF-PANE-412).
-      const shell = this._app.shell as ILabShell;
-      const first = shell.currentWidget ?? shell.widgets('main').next().value;
-      const front =
-        first && shell.getMainAreaTabBar(first)?.currentTitle?.owner;
-      // `terminal:open` shows the new terminal's tab and moves the focus into
-      // it before it returns. When the user has hidden this action's dialog,
-      // that focus is stopped before the shell sees it, as JupyterLab's Dialog
-      // stops focus that leaves it, so the user's widget stays the current one.
-      // The focus goes back to the element it left once the user's tab is
-      // shown again (DEF-PANE-339).
-      let left = null as HTMLElement | null;
-      const keep = (event: FocusEvent): void => {
-        const target = event.target as HTMLElement;
-        if (
-          spinnerHidden(token) &&
-          this._liveTerminals().some(
-            w => w.content?.session?.name === name && w.node.contains(target)
-          )
-        ) {
-          event.stopPropagation();
-          left = event.relatedTarget as HTMLElement | null;
-          target.blur();
-        }
-      };
-      document.addEventListener('focus', keep, true);
-      let widget: any;
-      try {
-        widget = await this._app.commands.execute('terminal:open', { name });
-      } finally {
-        document.removeEventListener('focus', keep, true);
-      }
-      if (spinnerHidden(token)) {
-        this._showCurrentTab(front);
-        left?.focus();
-      }
-      if (widget?.id) {
-        this.remember(request.project_path, widget, tagSessionId);
-        this.focus(widget, token, front);
-      }
-      return widget ?? null;
+      widget = await this._app.commands.execute('terminal:open', { name });
     } finally {
-      if (own !== undefined) {
-        endSpinner(own);
-      }
+      document.removeEventListener('focus', keep, true);
     }
+    if (spinnerHidden(spinner)) {
+      this._showCurrentTab(front);
+      left?.focus();
+    }
+    if (widget?.id) {
+      this.remember(request.project_path, widget, tagSessionId);
+      this.focus(widget, spinner, front);
+    }
+    return widget ?? null;
   }
 
   /** The terminal this manager last opened for `projectPath`, when it is
@@ -653,19 +624,17 @@ export class TerminalManager {
   async findForSession(
     wantedSessionId: string | undefined,
     projectPath: string
-  ): Promise<{ widget: any; runningId: string | null } | null> {
+  ): Promise<any | null> {
     if (!this._tracker || !wantedSessionId) {
       return null;
     }
     for (const widget of this._liveTerminals()) {
       const info = await this.probe(widget);
       if (
-        info &&
-        info.session_id &&
-        info.session_id === wantedSessionId &&
+        info?.session_id === wantedSessionId &&
         this._runsInProject(info.cwds, projectPath)
       ) {
-        return { widget, runningId: info.session_id };
+        return widget;
       }
     }
     return null;
@@ -709,12 +678,11 @@ export class TerminalManager {
   /** Turn tinting on or off. Off drops the tint from this provider's terminals
    * at once rather than at the next reload; on re-tints from current state. */
   setColouredTabs(on: boolean): void {
-    const enabled = !!on;
-    if (this._colouredTabs === enabled) {
+    if (this._colouredTabs === on) {
       return;
     }
-    this._colouredTabs = enabled;
-    void (enabled ? this.reconcileColours() : this.clearColours());
+    this._colouredTabs = on;
+    void (on ? this.reconcileColours() : this.clearColours());
   }
 
   /** Remember the sessions the last poll returned, so the colour loop can run
@@ -769,6 +737,8 @@ export class TerminalManager {
     // paint: an overtaken pass would release a claim the newer one legitimately
     // took, and repaint over what it drew.
     const generation = ++this._pass;
+    const overtaken = (): boolean =>
+      !this._colouredTabs || this._disposed || this._pass !== generation;
     try {
       // Ids recognised as this assistant's on THIS pass. Every other claim is
       // released at the end of it - see `_releaseLapsedClaims`.
@@ -779,11 +749,7 @@ export class TerminalManager {
       const disowned = new Set<string>();
       await this._eachAssistantTerminal(
         async (widget, info) => {
-          if (
-            !this._colouredTabs ||
-            this._disposed ||
-            this._pass !== generation
-          ) {
+          if (overtaken()) {
             // `clearColours()`, `dispose()` or a NEWER pass landed while this one
             // was in flight. The first two release every claim and are done by
             // the time this runs, so claiming or painting now would put back
@@ -817,12 +783,7 @@ export class TerminalManager {
             // seconds for the rest of the session.
             this._pendingChoices.delete(widget.id);
             const filed = await this._fileChoice(info.session_id, choice);
-            if (
-              !filed ||
-              !this._colouredTabs ||
-              this._disposed ||
-              this._pass !== generation
-            ) {
+            if (!filed || overtaken()) {
               return;
             }
           }
@@ -848,11 +809,7 @@ export class TerminalManager {
             info.colour !== cached
           ) {
             await this._colours.load();
-            if (
-              !this._colouredTabs ||
-              this._disposed ||
-              this._pass !== generation
-            ) {
+            if (overtaken()) {
               return;
             }
           }
@@ -886,12 +843,8 @@ export class TerminalManager {
               this._colours.get(sessionId) === null &&
               native === null
             ) {
-              await this._colours.inherit(sessionId, last.colour);
-              if (
-                !this._colouredTabs ||
-                this._disposed ||
-                this._pass !== generation
-              ) {
+              await this._colours.set(sessionId, last.colour, false);
+              if (overtaken()) {
                 // Colouring went off, the panel went away or a newer pass took
                 // over while the write was queued. That pass paints the tabs.
                 return;
@@ -1246,13 +1199,8 @@ export class TerminalManager {
     });
   }
 
-  private _key(projectPath: string, sessionId?: string): string {
-    return `${projectPath}\n${sessionId ?? ''}`;
-  }
-
   private readonly _app: JupyterFrontEnd;
   private readonly _descriptor: IProviderDescriptor;
-  private readonly _trans: TranslationBundle;
   private readonly _colours: ColourStore;
   private readonly _tracker: ITerminalTracker | null;
   /** The injected colour token narrowed to its ownership API, or null when the
@@ -1294,7 +1242,7 @@ export class TerminalManager {
   // with.
   private readonly _pending: Map<
     string,
-    { promise: Promise<void>; spinner?: number }
+    { promise: Promise<void>; spinner: number }
   > = new Map();
   // This panel's launch actions still running, which a tile launch clicked
   // after them waits for - see `inClickOrder`.
@@ -1317,9 +1265,5 @@ export namespace TerminalManager {
     terminalTracker: ITerminalTracker | null;
     colourfulTabs: IColourfulTabs | null;
     serverSettings: ServerConnection.ISettings;
-    /** Bundle every user-visible string passes through. Optional so a
-     * caller that does not translate keeps working - the null bundle
-     * returns each string unchanged. */
-    trans?: TranslationBundle;
   }
 }

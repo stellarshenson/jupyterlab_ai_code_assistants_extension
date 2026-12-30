@@ -103,6 +103,24 @@ def write_json_atomic(path: Path, payload: dict) -> None:
         raise
 
 
+def replace_keeping_mtime(path: Path, data: bytes) -> None:
+    """Replace ``path``'s content through a neighbouring temporary file, its
+    mtime kept: a rename is not activity.
+
+    The times go on the temporary file, so any failure leaves the original
+    exactly as it was.
+    """
+    before = path.stat()
+    tmp = path.with_name(f"{path.name}.rename")
+    try:
+        tmp.write_bytes(data)
+        os.utime(tmp, (before.st_atime, before.st_mtime))
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def pid_alive(pid: int) -> bool:
     """True if PID exists.
 
@@ -113,16 +131,13 @@ def pid_alive(pid: int) -> bool:
     for an int outside C ``pid_t``. Every pid reaching here was read from a
     record some other program wrote, so without this one value would raise
     through the whole listing rather than cost itself a row (DEF-126).
-
-    The range gate below is the other end of that same argument: a pid at or
-    below zero is a signalling idiom rather than a process handle, and reads
-    dead (DEF-129).
     """
     # A non-positive value is not a process handle: `os.kill(0, 0)` signals the
     # CALLER's own group, `os.kill(-1, 0)` every process it may signal, and
     # `os.kill(-N, 0)` group N - so 0, -1 and -<own pid> all measure ALIVE.
     # Every pid reaching here was read from a record another program wrote
-    # (DEF-126's case, one value over), and all three call sites want dead.
+    # (DEF-126's case, one value over), and all three call sites want dead
+    # (DEF-129).
     if pid <= 0:
         return False
     try:
@@ -266,11 +281,11 @@ class FileMemo:
 
     Cleared wholesale at ``max_entries`` rather than evicted one by one: the
     map is a memo, so losing it costs one re-read per file in use and nothing
-    else, and a bound keeps a store with thousands of dead conversations from
-    holding a parsed record for each.
+    else, and a bound keeps a store with tens of thousands of dead conversations
+    from holding a parsed record for each.
     """
 
-    def __init__(self, max_entries: int = 1024) -> None:
+    def __init__(self, max_entries: int = 16384) -> None:
         self._max_entries = max_entries
         self._entries: dict[str, tuple[int, int, Any]] = {}
 
@@ -319,6 +334,11 @@ def is_safe_segment(name: Any) -> bool:
         and "\0" not in name
         and name not in (".", "..")
     )
+
+
+def fork_name(name: str | None, parent: str) -> str:
+    """The name a fork gets: the one asked for, else ``Fork of <parent>``."""
+    return (name or "").strip() or f"Fork of {parent}"
 
 
 def dispose_path(target: Path, to_trash: bool = False) -> None:
@@ -408,7 +428,7 @@ class SessionStore(ABC):
     # -- listing ---------------------------------------------------------
 
     @abstractmethod
-    def list_sessions(self, root_dir: str | None = None) -> list[dict]:
+    def list_sessions(self) -> list[dict]:
         """One row per project, newest first.
 
         Each row carries at least ``project_path``, ``encoded_path``,
@@ -422,8 +442,8 @@ class SessionStore(ABC):
         mtime deliberately corrects for it in its answer. ``colour`` is British on the wire and
         inside the store alike, and carries the conversation's OWN colour for
         an assistant that records one. ``favourite`` is added by the core, not
-        by the store. ``root_dir`` is the directory Jupyter serves, for stores
-        that scope their listing to it.
+        by the store. A project outside the directory Jupyter serves is listed
+        as well: its conversation can still be resumed.
         """
 
     @abstractmethod
@@ -441,9 +461,10 @@ class SessionStore(ABC):
         ``encoded_path`` or when no current conversation resolves.
         """
 
-    @abstractmethod
     def resolve_current(self, encoded_path: str) -> str | None:
         """The project's current conversation id, or None."""
+        listing = self.list_branches(encoded_path)
+        return listing["current"] if listing else None
 
     def release_switch(self, encoded_path: str) -> None:
         """Give back whatever ``switch`` took to make a conversation current.
@@ -626,11 +647,8 @@ class SessionStore(ABC):
         elsewhere (the base extension's ``sessions/<pid>.json``) overrides this
         so terminals the extension did not launch are identified too.
         """
-        try:
-            with open(f"/proc/{pid}/cmdline", "rb") as fh:
-                return self.parse_session_id(fh.read())
-        except OSError:
-            return None
+        cmdline = process_cmdline(pid)
+        return None if cmdline is None else self.parse_session_id(cmdline)
 
     # -- colour ----------------------------------------------------------
 
@@ -665,6 +683,21 @@ class SessionStore(ABC):
         """
         return None
 
+    def dispose_each(self, paths: dict[str, Path], to_trash: bool) -> list[str]:
+        """Dispose of each conversation's path; answer the ids that went. A
+        refused disposal is logged and costs only itself."""
+        removed: list[str] = []
+        for session_id, path in paths.items():
+            try:
+                dispose_path(path, to_trash)
+            except OSError as err:
+                _log.warning(
+                    "%s could not dispose of %s: %s", self.provider_id, session_id, err
+                )
+                continue
+            removed.append(session_id)
+        return removed
+
     def project_session_ids(self, encoded_path: str) -> list[str]:
         """Every conversation id in a project - current one included.
 
@@ -674,14 +707,6 @@ class SessionStore(ABC):
         ``list_branches`` by default.
         """
         listing = self.list_branches(encoded_path)
-        if not isinstance(listing, dict):
+        if listing is None:
             return []
-        ids = [
-            b.get("session_id")
-            for b in listing.get("branches") or []
-            if isinstance(b, dict) and isinstance(b.get("session_id"), str)
-        ]
-        current = listing.get("current")
-        if isinstance(current, str) and current:
-            ids.append(current)
-        return ids
+        return [b["session_id"] for b in listing["branches"]] + [listing["current"]]

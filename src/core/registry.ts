@@ -18,13 +18,7 @@ export const LOG_PREFIX = '[jupyterlab_ai_code_assistants_extension]';
 export class ProviderRegistry {
   constructor(modules: IProviderModule[]) {
     for (const module of modules) {
-      const descriptor = module?.descriptor;
-      if (!descriptor?.id) {
-        console.warn(
-          `${LOG_PREFIX} ignoring a provider module with no descriptor id`
-        );
-        continue;
-      }
+      const { descriptor } = module;
       if (this._modules.has(descriptor.id)) {
         throw new Error(
           `Duplicate AI code assistant provider id "${descriptor.id}" - ` +

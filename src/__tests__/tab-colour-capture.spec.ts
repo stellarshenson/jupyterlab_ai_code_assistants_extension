@@ -17,18 +17,6 @@
  * rather than painting over choices it will never hear about.
  */
 
-// The launch spinner pulls `@jupyterlab/apputils`, whose barrel reaches two
-// ESM-only web-component packages the repo jest config does not transform. The
-// same two stubs `panel.spec.ts` carries, for the same reason.
-jest.mock('@jupyter/react-components', () => ({}));
-jest.mock('@jupyter/web-components', () => ({
-  addJupyterLabThemeChangeListener: () => undefined,
-  applyJupyterTheme: () => undefined,
-  jpButton: () => undefined,
-  jpToolbar: () => undefined,
-  provideJupyterDesignSystem: () => ({ register: () => undefined })
-}));
-
 jest.mock('../core/request', () => ({ requestProvider: jest.fn() }));
 
 import { ColourStore, fnv1aColour } from '../core/colour';

@@ -1,11 +1,6 @@
 import { expect, test } from '@jupyterlab/galata';
 
-import {
-  openPanelTab,
-  panelId,
-  terminalCount,
-  waitForApplication
-} from './shared';
+import { openPanelTab, row, terminalCount, waitForApplication } from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
 
@@ -19,21 +14,8 @@ test.use({ autoGoto: false, waitForApplication });
  * click opens a terminal here.
  */
 
-const PANEL = `#${panelId('claude')}`;
 const BASE = '/jupyterlab-ai-code-assistants-extension/providers/claude';
 const LAUNCH_ROUTE = /\/providers\/[^/]+\/launch(\?|$)/;
-
-/** The row whose name LINE reads exactly `name`. */
-function row(page: any, name: string) {
-  return page
-    .locator(PANEL)
-    .locator('.jp-AiAssistantsPanel-row', {
-      has: page.locator('.jp-AiAssistantsPanel-nameText', {
-        hasText: new RegExp(`^${name}$`)
-      })
-    })
-    .first();
-}
 
 async function listing(page: any): Promise<Array<Record<string, any>>> {
   const response = await page.request.get(`${BASE}/sessions`);

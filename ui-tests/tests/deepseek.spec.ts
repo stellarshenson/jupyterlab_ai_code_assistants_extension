@@ -6,14 +6,12 @@ import { expect, test } from '@jupyterlab/galata';
 import {
   openPanelTab,
   panelId,
+  shotPath,
   terminalCount,
   waitForApplication
 } from './shared';
 
 test.use({ autoGoto: false, waitForApplication });
-
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
 
 /**
  * The seeded "harness" project is a real directory under the served root with

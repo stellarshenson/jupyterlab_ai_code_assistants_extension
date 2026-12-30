@@ -9,6 +9,7 @@ import {
   AVAILABLE,
   openPanelTab,
   panelId,
+  shotPath,
   waitForApplication
 } from './shared';
 
@@ -25,23 +26,11 @@ import {
  */
 test.use({ autoGoto: false, waitForApplication });
 
-const PORT =
-  process.env.JUPYTER_TEST_PORT || process.env.JLAB_TEST_PORT || '8888';
-const SCRATCH =
-  process.env.JLAB_TEST_SCRATCH || path.join(__dirname, '..', '.scratch', PORT);
+const SCRATCH = String(process.env.JLAB_TEST_SCRATCH);
 const VENV_PYTHON = path.join(__dirname, '..', '.venv', 'bin', 'python');
 const PYTHON =
   process.env.JLAB_TEST_PYTHON ||
   (fs.existsSync(VENV_PYTHON) ? VENV_PYTHON : 'python3');
-const SHOTS = path.join(
-  __dirname,
-  '..',
-  '..',
-  'tmp',
-  'workflows',
-  'session-cli-client',
-  'screenshots'
-);
 /** The project `jupyter_server_test_config.py` seeds for this file alone. */
 const FIXTURE = 'cli-sync';
 const ROW = '.jp-AiAssistantsPanel-row';
@@ -134,7 +123,7 @@ test('ACC-CLI-227 - a rename made with the command shows in the open panel withi
   await expect(row).toBeVisible({ timeout: 1000 });
   expect(await marked(page)).toBe(true);
   await row.scrollIntoViewIfNeeded();
-  await panel.screenshot({ path: path.join(SHOTS, 'acc-cli-227.png') });
+  await panel.screenshot({ path: shotPath('acc-cli-227') });
 });
 
 test('ACC-CLI-228 - refresh docks the panel of a CLI installed after the page loaded and removes it again, with no reload', async ({
@@ -157,7 +146,7 @@ test('ACC-CLI-228 - refresh docks the panel of a CLI installed after the page lo
     await expect(tab).toBeAttached({ timeout: 5000 });
     await openPanelTab(page, absent);
     expect(await marked(page)).toBe(true);
-    await page.screenshot({ path: path.join(SHOTS, 'acc-cli-228.png') });
+    await page.screenshot({ path: shotPath('acc-cli-228') });
   } finally {
     // Every later spec expects this assistant absent.
     fs.rmSync(stub, { force: true });
@@ -218,7 +207,7 @@ test('ACC-PANE-232 - each panel header reads the assistant name alone', async ({
     ).toEqual({ color: 'rgba(0, 0, 0, 0.87)', opacity: 1, onTop: true });
     await panel
       .locator('.jp-AiAssistantsPanel-header')
-      .screenshot({ path: path.join(SHOTS, `acc-pane-232-${id}.png`) });
+      .screenshot({ path: shotPath(`acc-pane-232-${id}`) });
   }
 });
 

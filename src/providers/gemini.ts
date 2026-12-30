@@ -1,9 +1,5 @@
 // The Gemini provider - Google's `gemini` CLI.
 //
-// New here: no standalone extension preceded it, so there is nothing to port
-// and nothing to migrate. Everything that makes this assistant different from
-// the base one is descriptor data, so no core file knows it exists:
-//
 // * `forkStrategy: 'server-copy'` - gemini has no fork verb at all, so the
 //   server copies the chat file under a fresh id and answers with it
 // * `colourSource: 'none'` - no colour command, and nothing in the chat store
@@ -13,9 +9,6 @@
 //   conversation under an id we chose, so a new session is identifiable from
 //   its argv on the first poll instead of being an unknown terminal
 // * one launch mode, `--yolo`, under gemini's own name
-//
-// No hooks: gemini rows carry no badge, no extra menu item and no derived
-// colour, so the shared panel renders them unchanged.
 
 import { IProviderDescriptor } from '../core/types';
 

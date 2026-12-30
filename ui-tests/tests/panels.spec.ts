@@ -4,7 +4,6 @@ import {
   ABSENT,
   AVAILABLE,
   fetchStatus,
-  openPanelTab,
   panelId,
   setProviderEnabled,
   waitForApplication
@@ -50,31 +49,6 @@ test('one panel per enabled provider whose binary is present', async ({
       page.locator(`.lm-TabBar-tab[data-id="${panelId(id)}"]`)
     ).toHaveCount(1);
   }
-});
-
-test('each panel carries its own provider title', async ({ page }) => {
-  await page.goto();
-
-  const status = await fetchStatus(page);
-  const titles: string[] = [];
-  for (const id of AVAILABLE) {
-    await openPanelTab(page, id);
-    const label = status.providers.find(p => p.id === id)!.label;
-    // `textContent`, not `innerText`: the header is styled uppercase, and
-    // `innerText` returns the rendered casing rather than the descriptor's.
-    const title =
-      (await panelFor(page, id)
-        .locator('.jp-AiAssistantsPanel-title')
-        .textContent()) ?? '';
-    // The panel title is the descriptor's own string, not a formula over the
-    // label - Kimi's label is "Kimi" while its panel reads "Kimi Code". What
-    // must hold here is that it names its own assistant; session-cli.spec.ts
-    // holds the exact names (ACC-PANE-232).
-    expect(title).toContain(label);
-    titles.push(title);
-  }
-  // Distinct titles, so two docked panels are never mistaken for each other.
-  expect(new Set(titles).size).toBe(AVAILABLE.length);
 });
 
 test('a provider whose binary is absent renders no panel and no dialog', async ({

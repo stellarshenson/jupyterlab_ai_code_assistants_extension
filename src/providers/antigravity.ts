@@ -1,9 +1,5 @@
 // The Antigravity provider - Google's `agy` CLI, the Gemini CLI's successor.
 //
-// New here: no standalone extension preceded it, so there is nothing to port
-// and nothing to migrate. Everything that makes this assistant different from
-// the base one is descriptor data, so no core file knows it exists:
-//
 // * `forkStrategy: 'server-copy'` - agy's `/fork` works only inside its TUI,
 //   so the server copies the conversation under a fresh id and answers with it
 // * `colourSource: 'none'` - no colour command, and nothing in the store
@@ -31,9 +27,6 @@
 // * a copy of `conversations/<uuid>.db` with the old id replaced by the new
 //   one everywhere, plus `brain/<uuid>/`, is a branch agy resumes
 // * `agy --conversation <id>` resumes that conversation under the same id
-//
-// No hooks: rows carry no badge, no extra menu item and no derived colour, so
-// the shared panel renders them unchanged.
 
 import { IProviderDescriptor } from '../core/types';
 

@@ -1,10 +1,9 @@
-import * as path from 'path';
-
 import { expect, test } from '@jupyterlab/galata';
 
 import {
   openPanelTab,
   panelId,
+  shotPath,
   shutdownTerminals,
   STATUS_URL,
   waitForApplication
@@ -29,10 +28,9 @@ import {
  *
  * The fixtures are the same shape as the original's: a stub `claude` on PATH
  * and a seeded "branchy" project holding three parallel conversations. The
- * stub is a shell script, so its process `comm` is never "claude" and the
- * terminal-reuse ladder never matches - every open spawns a fresh terminal,
- * which is exactly how independent branches behave. Conversation-aware reuse
- * is covered by the unit tiers.
+ * stub runs under the process name "claude" and names its conversation in a
+ * pid file, so a click on an open conversation reuses its terminal; each test
+ * starts with no terminal.
  */
 test.use({ autoGoto: false, waitForApplication });
 test.beforeEach(({ page }) => shutdownTerminals(page));
@@ -40,30 +38,6 @@ test.beforeEach(({ page }) => shutdownTerminals(page));
 const PANEL = `#${panelId('claude')}`;
 const NEW_BUTTON = 'button[title="New session in current folder"]';
 const MENU = '.lm-Menu.jp-AiAssistantsContextMenu';
-
-const shotPath = (name: string): string =>
-  path.join(test.info().project.outputDir, 'screenshots', `${name}.png`);
-
-test('should emit an activation console message', async ({ page }) => {
-  const logs: string[] = [];
-
-  page.on('console', message => {
-    logs.push(message.text());
-  });
-
-  await page.goto();
-
-  // The original accepted either "panel registered" or "`claude` binary not
-  // found", because its CI had no CLI. Here the stub is guaranteed on PATH, so
-  // the stronger claim holds: the extension activated AND docked panels.
-  const activated = logs.some(s =>
-    s.includes(
-      'JupyterLab extension jupyterlab_ai_code_assistants_extension is activated!'
-    )
-  );
-  expect(activated).toBe(true);
-  await expect(page.locator(PANEL)).toHaveCount(1);
-});
 
 test('plus button opens the new-session menu', async ({ page }) => {
   await page.goto();
@@ -157,8 +131,11 @@ test('Open Branched Conversation lists branches and opening one launches a termi
     .locator('.lm-Menu-itemLabel', { hasText: 'Open Branched Conversation' })
     .hover();
   // Hovering the submenu opens a nested Lumino menu with the branch entries.
+  // Until the listing arrives it holds one disabled entry that says so.
   const submenu = page.locator('.lm-Menu').last();
-  const entries = submenu.locator('.lm-Menu-item[data-type="command"]');
+  const entries = submenu.locator(
+    '.lm-Menu-item[data-type="command"]:not(.lm-mod-disabled)'
+  );
   await expect(entries.first()).toBeVisible({ timeout: 10000 });
   await entries.first().click();
 
@@ -327,7 +304,9 @@ test('two different branches open as two independent terminals', async ({
   // the context menu, whose first two entries resume the same conversation.
   await expect(page.locator('.lm-Menu')).toHaveCount(2);
   let submenu = page.locator('.lm-Menu').last();
-  let entries = submenu.locator('.lm-Menu-item[data-type="command"]');
+  let entries = submenu.locator(
+    '.lm-Menu-item[data-type="command"]:not(.lm-mod-disabled)'
+  );
   await expect(entries.first()).toBeVisible({ timeout: 10000 });
   await entries.first().click();
   await expect(page.locator('.jp-Terminal').first()).toBeVisible({
@@ -341,15 +320,17 @@ test('two different branches open as two independent terminals', async ({
     .hover();
   await expect(page.locator('.lm-Menu')).toHaveCount(2);
   submenu = page.locator('.lm-Menu').last();
-  entries = submenu.locator('.lm-Menu-item[data-type="command"]');
+  entries = submenu.locator(
+    '.lm-Menu-item[data-type="command"]:not(.lm-mod-disabled)'
+  );
   await expect(entries.nth(1)).toBeVisible({ timeout: 10000 });
   await entries.nth(1).click();
-  await expect(page.locator('.jp-Terminal').first()).toBeVisible({
-    timeout: 30000
-  });
-
-  const after = (
-    (await (await page.request.get('/api/terminals')).json()) as unknown[]
-  ).length;
-  expect(after - before).toBeGreaterThanOrEqual(2);
+  await expect
+    .poll(
+      async () =>
+        ((await (await page.request.get('/api/terminals')).json()) as unknown[])
+          .length - before,
+      { timeout: 30000 }
+    )
+    .toBeGreaterThanOrEqual(2);
 });

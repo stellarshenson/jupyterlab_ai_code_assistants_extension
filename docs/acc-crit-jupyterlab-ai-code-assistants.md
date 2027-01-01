@@ -894,7 +894,7 @@ Resume, branch, switch, delete and clean up, served by one core against per-prov
   - log: 2026-08-07T00:00:00Z @kj closed - conformance review (v0.1.7)
   - log: 2026-09-17T17:25:58Z @kj edited importance
   - log: 2026-09-19T23:33:09Z @kj edited test (added) and test-tags (added) and evidence (added)
-- [x] `ACC-SESS-57` **Multi-select delete** - HIGH; conversations are selected by checkbox and deleted together, honouring JupyterLab's move-to-trash setting; a conversation a live terminal runs is kept, for every assistant and every caller
+- [x] `ACC-SESS-57` **Multi-select delete** - HIGH; conversations are selected by checkbox and deleted together, honouring JupyterLab's move-to-trash setting; a conversation a running process holds is kept, for every assistant and every caller
   - evidence: pytest test_session_push.py test_a_delete_keeps_a_conversation_a_running_process_is_on for all five and test_a_delete_of_only_live_conversations_asks_no_store, test_routes.py test_a_delete_answers_the_ids_that_actually_went and test_status_reports_the_move_to_trash_preference, test_cli.py test_delete_of_a_session_a_terminal_runs_exits_4; Jest panel.spec.ts 'the delete says so only when the server kept one', 'Clean Up says so in its outcome' and 'says a deletion may be permanent when the trash might refuse', popup.spec.ts 'the checkbox selects and never switches'; mutations redden them: the delete live filter, the all-live skip, a notice with nothing kept, the delete ignoring live_ids, Clean Up ignoring live_ids, the command not refusing a live id; build 1.2.283 (make install): Jest 437/437, pytest 512 passed 0 failed, Galata 98 of 99 with the one failure, ACC-PANE-182 in the unchanged panel-layout.spec.ts, passing 1 of 1 on rerun; pm-tools check 0 errors
   - test-tags: UNIT, FUNCTIONAL
   - test: jlpm jest src/__tests__/popup.spec.ts src/__tests__/panel.spec.ts and PYTHONPATH=$PWD python3 -m pytest -k "actually_went or move_to_trash"
@@ -905,6 +905,7 @@ Resume, branch, switch, delete and clean up, served by one core against per-prov
   - log: 2026-10-27T19:03:01Z @kj edited text "conversations are selected by checkbox and deleted together, honouring JupyterLab's move-to-trash setting" -> "conversations are selected by checkbox and deleted together, honouring JupyterLab's move-to-trash setting; a conversation a live terminal runs is kept, for every assistant and every caller"; reason: owner ruling 2026-10-27: the live-session refusal lives in the server's delete route, for the panel and the command alike
   - log: 2026-10-27T19:03:01Z @kj reopened: the live-session refusal now applies to every assistant (owner ruling 2026-10-27); evidence retired: popup.spec.ts 'the checkbox selects and never switches' holds the selection; test_routes.py test_a_delete_answers_the_ids_that_actually_went covers the multi-id delete and test_status_reports_the_move_to_trash_preference the setting the route honours; panel.spec.ts 'says a deletion may be permanent when the trash might refuse' proves the trash setting reaches the words the user reads
   - log: 2026-10-27T22:31:10Z @kj closed: checkbox multi-select delete honours the trash setting, and the server's delete route keeps a conversation a live process runs, for every assistant and every caller, answering live_ids; the panel says how many it kept; reason: the line names the tests, the mutations that redden them, build 1.2.283 and the gate counts, as the close stage requires
+  - log: 2027-01-01T13:09:56Z @kj edited text "conversations are selected by checkbox and deleted together, honouring JupyterLab's move-to-trash setting; a conversation a live terminal runs is kept, for every assistant and every caller" -> "conversations are selected by checkbox and deleted together, honouring JupyterLab's move-to-trash setting; a conversation a running process holds is kept, for every assistant and every caller"
 - [x] `ACC-SESS-58` **Open branched conversation** - HIGH; any conversation opens directly in its own terminal, so branches run side by side
   - evidence: ui-tests/tests/claude-regression.spec.ts 'Open Branched Conversation lists branches and opening one launches a terminal' and 'two different branches open as two independent terminals' cover the side-by-side case; panel.spec.ts DEF-PANE-211 holds the submenu's presence against terminalScope, and ACC-SESS-55 covers its entries
   - test-tags: UNIT, E2E
@@ -1092,6 +1093,7 @@ Resume, branch, switch, delete and clean up, served by one core against per-prov
   - log: 2026-10-19T17:13:50Z @kj added; reason: the body lists every topic the two references must cover, so a reviewer can check each one
   - log: 2026-10-19T23:30:25Z @kj closed
 - [x] `ACC-SESS-270-LIVE-WARN` **Clean Up warns that an active session was kept** - MEDIUM; when Clean Up cannot remove a session because a terminal is running it, the outcome is a warning that names each kept session by its short id; keeping active sessions is correct, but the cleanup never ends silently
+  - overridden-by: ACC-SESS-281-HOLDER-NAMED
   - evidence: panel.spec.ts 144 passed incl. 4 LIVE-WARN (short ids, role=alert, warning class, plain status otherwise), each severance mutation-red; make test Jest 473 + pytest 608; Galata cleanup-confirmation green with the real-removal role=status assertions; lint 0; review SHIP
   - test: jlpm jest src/__tests__/panel.spec.ts -t LIVE-WARN
   - test-tags: UNIT
@@ -1105,6 +1107,22 @@ Resume, branch, switch, delete and clean up, served by one core against per-prov
   - test-tags: UNIT, FUNCTIONAL
   - log: 2026-12-29T22:12:25Z @kj added
   - log: 2026-12-30T03:48:28Z @kj closed
+- [x] `ACC-SESS-281-HOLDER-NAMED` **Kept conversation names its holder** - MEDIUM; a delete that keeps a conversation a running process holds names each holder by pid and place (nearest tmux session or JupyterLab terminal, else terminal tty) in the Clean Up outcome, one delete notification per kept conversation and the CLI refusal; the keep rule is unchanged
+  - evidence: make test: Jest 528, pytest 665; Galata 128 of 128; browser shows both places of two holders whole in the delete notification; real tmux names session and JupyterLab terminal; mutations redden the tests; review SHIP round 4; keep rule functions identical to 1.3.60
+  - overrides: ACC-SESS-270-LIVE-WARN - the outcome names the holder, not a live terminal
+  - related: DEF-SERV-430-LIVE-HOLDER
+  - test: PYTHONPATH=$PWD python3 -m pytest -k holder and jlpm jest src/__tests__/panel.spec.ts -t ACC-SESS-270-LIVE-WARN and Galata cleanup-confirmation.spec.ts
+  - test-tags: UNIT, FUNCTIONAL
+  - mechanism: 2027-01-01T14:09:09Z @kj DELETE answer adds live_holders rows {session_id, pid, where}; where = nearest tmux pane (one tmux -u list-panes -a call) or JupyterLab terminal root above the process, then pane with the same tty, then process tty, else empty; panel raises one notification per kept conversation; _live_session_ids unchanged
+  - mechanism: 2027-01-01T13:09:50Z @kj DELETE answer adds live_holders rows {session_id, pid, where}: where from one tmux list-panes -a call (pane pid in ancestry or matching pane tty), then JupyterLab terminal_manager pty pid ancestry, then process tty, else empty; panel and CLI print pid N, where; _live_session_ids keep rule unchanged
+  - log: 2027-01-01T13:09:50Z @kj added
+  - log: 2027-01-01T14:09:09Z @kj mechanism overridden; reason: review changed the order from tmux first to nearest first
+  - log: 2027-01-01T14:09:10Z @kj known limit: JupyterLab cuts a notification at 140 characters, so with two holders of one conversation in different places the second place is cut; the Clean Up dialog shows both; shorter sentence put to the owner
+  - log: 2027-01-01T14:09:16Z @kj amended text "when a delete keeps a conversation because a running process holds it, the answer names each holder by pid and where it runs (tmux session, JupyterLab terminal or terminal tty); the Clean Up outcome, delete notification and CLI refusal print it; the keep rule is unchanged" -> "MEDIUM; a delete that keeps a conversation a running process holds names each holder by pid and place (nearest tmux session or JupyterLab terminal, else terminal tty) in the Clean Up outcome, one delete notification per kept conversation and the CLI refusal; the keep rule is unchanged"
+  - log: 2027-01-01T14:30:27Z @kj closed
+  - log: 2027-01-01T14:31:53Z @kj reopened: the delete notification cuts the second place when two holders hold one conversation; its sentence is being shortened; evidence retired: make test: Jest 528, pytest 665; Galata 128 of 128; two delete notifications read whole in a browser; real tmux names session and JupyterLab terminal; mutations redden the tests; review SHIP round 3; keep rule functions identical to 1.3.60
+  - log: 2027-01-01T15:01:32Z @kj delete notification shortened to 'Kept, a running process holds it: <id> (...)'; two holders in different places fit in 140 characters (129 measured)
+  - log: 2027-01-01T15:01:33Z @kj closed
 
 ## Colour `COLO`
 

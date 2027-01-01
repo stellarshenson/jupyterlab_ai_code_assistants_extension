@@ -303,6 +303,18 @@ Session core shared by every provider - pins, deletion, colour bookkeeping, term
   - log: 2026-12-29T22:13:38Z @kj fix started: run wf_87c08074-0e2, script tmp/workflows/branch-switcher/fix.js, run the script again to resume
   - log: 2026-12-29T23:55:24Z @kj fix accepted by its verifier; median listing 0.38 s to 0.13 s; full suites pending in run wf_491e8591-11d
   - log: 2026-12-30T03:48:28Z @kj closed
+- [x] `DEF-SERV-430-LIVE-HOLDER` **Clean Up keeps a session a tmux chat agent holds as live** - MAJOR; Clean Up answers "Removed 0 parallel sessions. One conversation was kept, because a live terminal runs it: f3beab5d."; no lab terminal ran it: pid 1239625 in tmux session flockware-chat-agent held f3beab5d, last record 2026-12-30T19:17:19Z; cause: _live_session_ids counts every claude process; fix: name the holder (pid, where), keep rule unchanged
+  - evidence: Clean Up, delete notification and CLI refusal name pid and place, e.g. pid 1239625, tmux session flockware-chat-agent; pytest 665, Jest 528, Galata 128 of 128 on diff 65f2589a; review SHIP round 4; installed in the live lab, uncommitted
+  - attachment: ../../../../../../../tmp/paste-files/paste-20270101-131913.png sha256:22a31c8e1514e676 edited:2027-01-01T12:19:15Z
+  - repro: right-click the flockware-aws-prototype row, Clean Up Parallel Sessions: dialog says One conversation was kept, because a live terminal runs it: f3beab5d, while the project's only lab terminal runs da22f149
+  - test-tags: UNIT, FUNCTIONAL
+  - root-cause: 2027-01-01T12:24:03Z @kj core/routes.py _live_session_ids walks every pid owns_pid claims and counts pid 1239625, a claude chat agent in tmux session flockware-chat-agent whose sessions/1239625.json names f3beab5d; it is not under the JupyterLab server and no lab terminal runs it
+  - log: 2027-01-01T12:24:03Z @kj added
+  - log: 2027-01-01T12:24:06Z @kj attached ../../../../../../../tmp/paste-files/paste-20270101-131913.png sha256:22a31c8e1514e676
+  - log: 2027-01-01T13:09:47Z @kj amended text "flockware-aws-prototype Clean Up answers "Removed 0 parallel sessions. One conversation was kept, because a live terminal runs it: f3beab5d."; no lab terminal runs f3beab5d: pid 1239625 in tmux session flockware-chat-agent holds it, last record 2026-12-30T19:17:19Z; cause: _live_session_ids counts every claude process; fix: count only processes under the JupyterLab server" -> "MAJOR; Clean Up answers "Removed 0 parallel sessions. One conversation was kept, because a live terminal runs it: f3beab5d."; no lab terminal ran it: pid 1239625 in tmux session flockware-chat-agent held f3beab5d, last record 2026-12-30T19:17:19Z; cause: _live_session_ids counts every claude process; fix: name the holder (pid, where), keep rule unchanged"
+  - log: 2027-01-01T14:09:10Z @kj edited test-tags "UNIT" -> "UNIT, FUNCTIONAL"
+  - log: 2027-01-01T14:30:28Z @kj closed
+  - log: 2027-01-01T15:01:34Z @kj edited evidence "Clean Up, delete notification and CLI refusal name pid and place, e.g. pid 1239625, tmux session flockware-chat-agent; pytest 665, Jest 528, Galata 128 of 128 on diff df5fb271; review SHIP round 3; installed in the live lab, uncommitted" -> "Clean Up, delete notification and CLI refusal name pid and place, e.g. pid 1239625, tmux session flockware-chat-agent; pytest 665, Jest 528, Galata 128 of 128 on diff 65f2589a; review SHIP round 4; installed in the live lab, uncommitted"
 
 ## Providers `PROV`
 

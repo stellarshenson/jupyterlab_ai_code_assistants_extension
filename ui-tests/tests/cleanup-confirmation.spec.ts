@@ -240,3 +240,55 @@ test('ACC-PANE-221, ACC-PANE-222, ACC-PANE-233 and ACC-PANE-236 - Clean Up warns
     timeout: 15000
   });
 });
+
+test('the Clean Up outcome names the holder of a kept conversation', async ({
+  page
+}) => {
+  savedTranscripts = saveTranscripts(projectDir('extra-old.jsonl'));
+  await page.goto();
+  await openPanelTab(page, 'claude');
+  const opened = await openCleanup(page, 'cleanup-older');
+  const kept = opened.branches[0].session_id;
+
+  await page.route('**/providers/claude/sessions*', async (route: any) => {
+    if (route.request().method() !== 'DELETE') {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const answer = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...answer,
+        removed_count: 0,
+        removed_ids: [],
+        live_ids: [kept],
+        live_holders: [
+          {
+            session_id: kept,
+            pid: 1239625,
+            where: 'tmux session flockware-chat-agent'
+          }
+        ]
+      }
+    });
+  });
+
+  const remove = opened.dialog.locator('.jp-Dialog-button.jp-mod-accept');
+  await expect(remove).toHaveText('Remove');
+  await remove.click();
+
+  const progress = page.locator('.jp-Dialog');
+  const message = progress.locator('.jp-AiAssistantsPanel-cleanupMessage');
+  await expect(message).toHaveAttribute('role', 'alert', { timeout: 15000 });
+  await expect(message).toHaveClass(/jp-AiAssistantsPanel-cleanupWarning/);
+  await expect(message).toContainText(
+    `${kept.slice(0, 8)} (pid 1239625, tmux session flockware-chat-agent)`
+  );
+  await expect(message).toContainText(
+    'One conversation was kept, because a running process holds it:'
+  );
+  await progress.locator('.jp-Dialog-button', { hasText: 'Close' }).click();
+  await expect(progress).toHaveCount(0);
+});

@@ -54,7 +54,12 @@ import {
 } from '../core/panel';
 import { showManageSessionsPopup } from '../core/popup';
 import { errorMessage, requestProvider } from '../core/request';
-import { IBranch, IProviderDescriptor, ISession } from '../core/types';
+import {
+  IBranch,
+  ILiveHolder,
+  IProviderDescriptor,
+  ISession
+} from '../core/types';
 
 const request = requestProvider as jest.Mock;
 
@@ -4469,7 +4474,7 @@ describe('ACC-CLI-227 - a change the server pushes', () => {
 
 // -------------------------------------------------------------- ACC-SESS-57
 
-describe('ACC-SESS-57 - a conversation a live terminal runs is kept', () => {
+describe('ACC-SESS-57 - a conversation a running process holds is kept', () => {
   it('the delete says so only when the server kept one', async () => {
     const info = jest.spyOn(Notification, 'info').mockImplementation(() => '');
     jest.spyOn(panel as any, '_fetch').mockResolvedValue(undefined);
@@ -4493,7 +4498,7 @@ describe('ACC-SESS-57 - a conversation a live terminal runs is kept', () => {
       live_ids: ['sid-b']
     });
     expect(info.mock.calls.map(call => call[0])).toEqual([
-      'One conversation was kept, because a live terminal runs it.'
+      'Kept, a running process holds it: sid-b.'
     ]);
 
     info.mockClear();
@@ -4503,8 +4508,47 @@ describe('ACC-SESS-57 - a conversation a live terminal runs is kept', () => {
       live_ids: ['sid-a', 'sid-b']
     });
     expect(info.mock.calls.map(call => call[0])).toEqual([
-      '2 conversations were kept, because live terminals run them.'
+      'Kept, a running process holds it: sid-a.',
+      'Kept, a running process holds it: sid-b.'
     ]);
+
+    info.mockClear();
+    await remove({
+      removed_count: 0,
+      removed_ids: [],
+      live_ids: ['sid-b'],
+      live_holders: [
+        {
+          session_id: 'sid-b',
+          pid: 1239625,
+          where: 'tmux session flockware-chat-agent'
+        }
+      ]
+    });
+    expect(info.mock.calls.map(call => call[0])).toEqual([
+      'Kept, a running process holds it: sid-b (pid 1239625, tmux session flockware-chat-agent).'
+    ]);
+
+    info.mockClear();
+    const kept = 'f3beab5d-1111-4222-8333-444444444444';
+    await remove({
+      removed_count: 0,
+      removed_ids: [],
+      live_ids: [kept],
+      live_holders: [
+        {
+          session_id: kept,
+          pid: 1239625,
+          where: 'tmux session flockware-chat-agent'
+        },
+        { session_id: kept, pid: 2940064, where: 'JupyterLab terminal 12' }
+      ]
+    });
+    expect(info.mock.calls.map(call => call[0])).toEqual([
+      'Kept, a running process holds it: f3beab5d (pid 1239625, tmux session flockware-chat-agent; pid 2940064, JupyterLab terminal 12).'
+    ]);
+    // JupyterLab clips a longer notification message.
+    expect((info.mock.calls[0][0] as string).length).toBeLessThanOrEqual(140);
   });
 
   it('Clean Up says so in its outcome', async () => {
@@ -4547,7 +4591,7 @@ describe('ACC-SESS-57 - a conversation a live terminal runs is kept', () => {
       document.querySelector('.jp-AiAssistantsPanel-cleanupMessage')!
         .textContent
     ).toBe(
-      'Removed 1 parallel session. One conversation was kept, because a live terminal runs it: sid-bran.'
+      'Removed 1 parallel session. One conversation was kept, because a running process holds it: sid-bran.'
     );
   });
 });
@@ -4560,6 +4604,7 @@ describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kep
       removed_count: number;
       removed_ids: string[];
       live_ids: string[];
+      live_holders?: ILiveHolder[];
     },
     branchIds: string[],
     target: AssistantSessionsPanel
@@ -4621,7 +4666,7 @@ describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kep
       const message = await cleanUp(prefixed, ['session-live0001']);
 
       expect(message.textContent).toBe(
-        'Removed 1 parallel session. One conversation was kept, because a live terminal runs it: live0001.'
+        'Removed 1 parallel session. One conversation was kept, because a running process holds it: live0001.'
       );
       expect(message.getAttribute('role')).toBe('alert');
       expect(
@@ -4645,7 +4690,7 @@ describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kep
     const message = await cleanUp(panel, ['alpha-1111', 'bravo-2222']);
 
     expect(message.textContent).toBe(
-      'Removed 2 parallel sessions. 2 conversations were kept, because live terminals run them: alpha-11, bravo-22.'
+      'Removed 2 parallel sessions. 2 conversations were kept, because running processes hold them: alpha-11, bravo-22.'
     );
     expect(message.getAttribute('role')).toBe('alert');
     expect(
@@ -4681,7 +4726,86 @@ describe('ACC-SESS-270-LIVE-WARN - Clean Up warns that an active session was kep
     const message = await cleanUp(panel, ['alpha-1111']);
 
     expect(message.textContent).toBe(
-      'Removed 0 parallel sessions. One conversation was kept, because a live terminal runs it: alpha-11.'
+      'Removed 0 parallel sessions. One conversation was kept, because a running process holds it: alpha-11.'
+    );
+    expect(message.getAttribute('role')).toBe('alert');
+    expect(
+      message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(true);
+  });
+
+  it('names one holder with its tmux session', async () => {
+    serve(
+      {
+        removed_count: 0,
+        removed_ids: [],
+        live_ids: ['alpha-1111'],
+        live_holders: [
+          {
+            session_id: 'alpha-1111',
+            pid: 1239625,
+            where: 'tmux session flockware-chat-agent'
+          }
+        ]
+      },
+      ['alpha-1111'],
+      panel
+    );
+    const message = await cleanUp(panel, ['alpha-1111']);
+
+    expect(message.textContent).toBe(
+      'Removed 0 parallel sessions. One conversation was kept, because a running process holds it: alpha-11 (pid 1239625, tmux session flockware-chat-agent).'
+    );
+    expect(message.getAttribute('role')).toBe('alert');
+    expect(
+      message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(true);
+  });
+
+  it('names every holder in the plural with mixed places', async () => {
+    serve(
+      {
+        removed_count: 2,
+        removed_ids: ['alpha-1111', 'bravo-2222'],
+        live_ids: ['alpha-1111', 'bravo-2222'],
+        live_holders: [
+          { session_id: 'alpha-1111', pid: 111, where: 'tmux session main' },
+          {
+            session_id: 'bravo-2222',
+            pid: 222,
+            where: 'JupyterLab terminal 5'
+          }
+        ]
+      },
+      ['alpha-1111', 'bravo-2222'],
+      panel
+    );
+    const message = await cleanUp(panel, ['alpha-1111', 'bravo-2222']);
+
+    expect(message.textContent).toBe(
+      'Removed 2 parallel sessions. 2 conversations were kept, because running processes hold them: alpha-11 (pid 111, tmux session main), bravo-22 (pid 222, JupyterLab terminal 5).'
+    );
+    expect(message.getAttribute('role')).toBe('alert');
+    expect(
+      message.classList.contains('jp-AiAssistantsPanel-cleanupWarning')
+    ).toBe(true);
+  });
+
+  it('shows a holder with no known place as its pid alone', async () => {
+    serve(
+      {
+        removed_count: 0,
+        removed_ids: [],
+        live_ids: ['alpha-1111'],
+        live_holders: [{ session_id: 'alpha-1111', pid: 1239625, where: '' }]
+      },
+      ['alpha-1111'],
+      panel
+    );
+    const message = await cleanUp(panel, ['alpha-1111']);
+
+    expect(message.textContent).toBe(
+      'Removed 0 parallel sessions. One conversation was kept, because a running process holds it: alpha-11 (pid 1239625).'
     );
     expect(message.getAttribute('role')).toBe('alert');
     expect(
@@ -4778,7 +4902,7 @@ describe('DEF-PANE-409-CLEANUP-READ - a failed list read after Clean Up keeps th
 
     expect(sessionsReads()).toBe(1);
     expect(message().textContent).toBe(
-      'Removed 1 parallel session. One conversation was kept, because a live terminal runs it: bravo-22.'
+      'Removed 1 parallel session. One conversation was kept, because a running process holds it: bravo-22.'
     );
     expect(message().getAttribute('role')).toBe('alert');
     expect(

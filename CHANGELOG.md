@@ -2,6 +2,17 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.3.61] - 2027-01-01
+
+### Changed
+
+- The DELETE sessions answer also lists `live_holders`: the conversation, process id and place of every process that holds a kept conversation
+
+### Fixed
+
+- Clean Up Parallel Sessions, the Manage Sessions delete notification and the command-line delete name the process that keeps a conversation, by process id and tmux session, JupyterLab terminal or terminal; before, the panel said "a live terminal runs it" also when no JupyterLab terminal did
+- A delete in Manage Sessions that keeps several conversations shows one notification for each; JupyterLab cuts a notification at 140 characters
+
 ## [1.3.60] - 2026-12-30
 
 ### Changed

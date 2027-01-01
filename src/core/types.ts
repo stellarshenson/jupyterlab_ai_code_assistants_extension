@@ -175,10 +175,18 @@ export interface IDisposalReport {
 
 export type IRemoveResponse = IDisposalReport;
 
+/** The process holding one kept conversation, and where it runs. */
+export interface ILiveHolder {
+  session_id: string;
+  pid: number;
+  where: string;
+}
+
 /** A delete of chosen conversations also names the ones it kept because a
- * live terminal runs them (ACC-SESS-57). */
+ * running process holds them (ACC-SESS-57), and those processes. */
 export interface IDeleteSessionsResponse extends IDisposalReport {
   live_ids: string[];
+  live_holders?: ILiveHolder[];
 }
 
 export type ICleanupResponse = IDeleteSessionsResponse;

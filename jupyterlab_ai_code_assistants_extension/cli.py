@@ -477,7 +477,22 @@ def cmd_change(client: Client, args: argparse.Namespace) -> int:
         answer = client.call("DELETE", _provider_path(args.assistant, "sessions"),
                              {"encoded_path": row["encoded_path"], "session_ids": [sid]})
         if sid in (answer.get("live_ids") or []):
-            raise _explain(ApiError(409, "session_live", None), args, client.base)
+            holders = [
+                holder for holder in (answer.get("live_holders") or [])
+                if isinstance(holder, dict) and holder.get("session_id") == sid
+                and holder.get("pid") is not None
+            ]
+            if not holders:
+                raise _explain(ApiError(409, "session_live", None), args, client.base)
+            named = "; ".join(
+                f"pid {holder['pid']}, {holder['where']}"
+                if holder.get("where") else f"pid {holder['pid']}"
+                for holder in holders
+            )
+            raise CommandError(
+                f"{label} session {sid} is held by {named}; stop it first.",
+                EXIT_REFUSED,
+            )
         if sid not in (answer.get("removed_ids") or []):
             raise CommandError(f"{label} session {sid} was not deleted.")
         line = f"{label}: deleted {sid}"

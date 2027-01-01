@@ -308,6 +308,43 @@ def test_a_delete_the_server_did_not_carry_out_exits_1(stub, capsys):
     assert capsys.readouterr().err == "Alpha session T was not deleted.\n"
 
 
+@pytest.mark.parametrize("where, held", [
+    ("tmux session flockware-chat-agent",
+     "pid 1239625, tmux session flockware-chat-agent"),
+    ("", "pid 1239625"),
+])
+def test_a_delete_of_a_live_session_names_the_holder(stub, capsys, where, held):
+    stub.answer("GET", "providers/alpha/branches", 200,
+                {"current": "S", "total": 2, "branches": [{"session_id": "T", "label": "t"}]})
+    stub.answer("DELETE", "providers/alpha/sessions", 200, {
+        "removed_count": 0, "removed_ids": [], "live_ids": ["T"],
+        "live_holders": [
+            {"session_id": "T", "pid": 1239625, "where": where}
+        ],
+    })
+    assert cli.main(["--url", stub.url, "sessions", "delete", "T", "-a", "alpha"]) == 4
+    assert capsys.readouterr().err == (
+        f"Alpha session T is held by {held}; stop it first.\n"
+    )
+
+
+@pytest.mark.parametrize("answer", [
+    {"removed_count": 0, "removed_ids": [], "live_ids": ["T"]},
+    {"removed_count": 0, "removed_ids": [], "live_ids": ["T"],
+     "live_holders": [{"session_id": "OTHER", "pid": 1, "where": ""}]},
+])
+def test_a_live_delete_without_a_holder_row_keeps_the_fallback(
+    stub, capsys, answer
+):
+    stub.answer("GET", "providers/alpha/branches", 200,
+                {"current": "S", "total": 2, "branches": [{"session_id": "T", "label": "t"}]})
+    stub.answer("DELETE", "providers/alpha/sessions", 200, answer)
+    assert cli.main(["--url", stub.url, "sessions", "delete", "T", "-a", "alpha"]) == 4
+    assert capsys.readouterr().err == (
+        "Alpha session T is open in a running terminal; close it first.\n"
+    )
+
+
 # ------------------------------------------- every subcommand, real server
 
 WD = "wd_demo_000000000000"
@@ -434,11 +471,16 @@ async def test_delete_of_a_session_a_terminal_runs_exits_4(
     store = registry.get("kimi").store
     monkeypatch.setattr(routes, "_proc_pids", lambda: [4242])
     monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: "/nowhere")
+    monkeypatch.setattr(routes, "_tmux_panes",
+                        lambda: [(4242, "pts/3", "flockware-chat-agent")])
+    monkeypatch.setattr(routes, "_proc_ppid", lambda pid: None)
+    monkeypatch.setattr(routes, "_process_tty", lambda pid: None)
     monkeypatch.setattr(store, "owns_pid", lambda pid: pid == 4242)
     monkeypatch.setattr(store, "session_id_for_pid", lambda pid: kimi["other"])
     assert await run("sessions", "delete", kimi["other"], "-a", "kimi") == 4
     assert capsys.readouterr().err == (
-        f"Kimi session {kimi['other']} is open in a running terminal; close it first.\n"
+        f"Kimi session {kimi['other']} is held by pid 4242, "
+        f"tmux session flockware-chat-agent; stop it first.\n"
     )
     assert kimi["other"] in await branch_ids(jp_fetch)
 
@@ -460,11 +502,15 @@ async def test_delete_of_a_claude_session_a_terminal_runs_exits_4(
     store = registry.get("claude").store
     monkeypatch.setattr(routes, "_proc_pids", lambda: [4242])
     monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: "/nowhere")
+    monkeypatch.setattr(routes, "_tmux_panes", lambda: [])
+    monkeypatch.setattr(routes, "_proc_ppid", lambda pid: None)
+    monkeypatch.setattr(routes, "_process_tty", lambda pid: "pts/12")
     monkeypatch.setattr(store, "owns_pid", lambda pid: pid == 4242)
     monkeypatch.setattr(store, "session_id_for_pid", lambda pid: running)
     assert await run("sessions", "delete", running, "-a", "claude") == 4
     assert capsys.readouterr().err == (
-        f"Claude Code session {running} is open in a running terminal; close it first.\n"
+        f"Claude Code session {running} is held by pid 4242, terminal pts/12; "
+        f"stop it first.\n"
     )
     assert (project_dir / f"{running}.jsonl").is_file()
 

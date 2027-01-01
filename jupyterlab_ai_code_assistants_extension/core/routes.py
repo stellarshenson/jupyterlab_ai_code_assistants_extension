@@ -13,6 +13,7 @@ import dataclasses
 import ipaddress
 import json
 import os
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -275,6 +276,142 @@ def _live_processes(provider: registry.Provider) -> list[tuple[str | None, str |
 def _live_session_ids(provider: registry.Provider) -> set[str]:
     """The conversations a running process of this provider is on."""
     return {sid for sid, _cwd in _live_processes(provider) if sid}
+
+
+TMUX_PANES_TIMEOUT_S = 2.0
+#: A process tree deeper than this is not walked: ancestry only feeds a place
+#: lookup, and a cycle or a runaway depth must not stall a delete.
+MAX_ANCESTRY_STEPS = 64
+
+
+def _proc_ppid(pid: int) -> int | None:
+    """The parent pid of ``pid`` from ``/proc``, or None off Linux or if gone."""
+    if sys.platform != "linux":
+        return None
+    try:
+        with open(f"/proc/{pid}/status", "r") as fh:
+            for line in fh:
+                if line.startswith("PPid:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _pid_chain(pid: int) -> list[int]:
+    """``pid`` and its ancestors, walking ``/proc`` ppid links up to init."""
+    chain = [pid]
+    seen = {pid}
+    while len(chain) < MAX_ANCESTRY_STEPS:
+        parent = _proc_ppid(chain[-1])
+        if parent is None or parent <= 1 or parent in seen:
+            break
+        chain.append(parent)
+        seen.add(parent)
+    return chain
+
+
+def _process_tty(pid: int) -> str | None:
+    """The pty ``pid`` is attached to, as ``pts/N``, else None."""
+    for fd in (0, 1, 2):
+        try:
+            link = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if link.startswith("/dev/pts/"):
+            return link[len("/dev/"):]
+    return None
+
+
+def _tmux_panes() -> list[tuple[int, str, str]]:
+    """``(pane pid, pane tty, session name)`` for every tmux pane; empty when
+    tmux is missing or answers an error.
+
+    Executor-side: one subprocess for the whole request.
+    """
+    try:
+        proc = subprocess.run(
+            [
+                # -u: under LC_ALL=C tmux prints "_" in place of each tab.
+                "tmux", "-u", "list-panes", "-a", "-F",
+                "#{pane_pid}\t#{pane_tty}\t#{session_name}",
+            ],
+            capture_output=True,
+            timeout=TMUX_PANES_TIMEOUT_S,
+            check=False,
+            text=True,
+        )
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    panes = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3 or not parts[0].isdigit():
+            continue
+        tty = parts[1]
+        if tty.startswith("/dev/"):
+            tty = tty[len("/dev/"):]
+        panes.append((int(parts[0]), tty, parts[2]))
+    return panes
+
+
+def _holder_place(
+    pid: int,
+    panes: list[tuple[int, str, str]],
+    terminals: list[tuple[str, int]],
+) -> str:
+    """Where ``pid`` runs: the nearest tmux pane or JupyterLab terminal at or
+    above it, else the tmux pane on its tty, else the plain terminal tty, or ""
+    when none is known."""
+    places = {root: f"JupyterLab terminal {name}" for name, root in terminals}
+    places.update((root, f"tmux session {session}") for root, _tty, session in panes)
+    # Nearest first: a lab server started in tmux has its own pane above every
+    # JupyterLab terminal.
+    for ancestor in _pid_chain(pid):
+        if ancestor in places:
+            return places[ancestor]
+    tty = _process_tty(pid)
+    if tty:
+        for _pane_pid, pane_tty, session in panes:
+            if pane_tty == tty:
+                return f"tmux session {session}"
+    return f"terminal {tty}" if tty else ""
+
+
+def _live_holders(
+    provider: registry.Provider,
+    live_ids: list[str],
+    terminals: list[tuple[str, int]],
+) -> list[dict]:
+    """One row per live process the provider claims on a kept conversation, in
+    ``live_ids`` order."""
+    order: dict[str, int] = {}
+    for index, sid in enumerate(live_ids):
+        order.setdefault(sid, index)
+    found: list[tuple[int, int, dict]] = []
+    panes: list[tuple[int, str, str]] | None = None
+    for pid in _proc_pids():
+        if not provider.store.owns_pid(pid):
+            continue
+        sid = provider.store.session_id_for_pid(pid)
+        if sid not in order:
+            continue
+        if panes is None:
+            try:
+                panes = _tmux_panes()
+            except Exception:
+                panes = []
+        try:
+            where = _holder_place(pid, panes, terminals)
+        except Exception:
+            where = ""
+        found.append(
+            (order[sid], pid, {"session_id": sid, "pid": pid, "where": where})
+        )
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [row for _order, _pid, row in found]
 
 
 # Open push sockets, one per JupyterLab window (the house
@@ -780,20 +917,37 @@ class SessionsHandler(_ProviderHandler):
             return
 
         live_ids: list = []
+        live_holders: list = []
         if session_ids is not None:
             if not isinstance(session_ids, list):
                 self.bad_request()
                 return
             # A conversation a running process is on is kept, for every
             # provider and every caller (ACC-SESS-57): deleting it loses the
-            # work that terminal holds. Named in the answer, so a caller can
-            # say why it stayed.
-            running = await asyncio.get_running_loop().run_in_executor(
-                None, _live_session_ids, provider
-            )
+            # work that process holds. Named in the answer with its holders,
+            # so a caller can say why it stayed and what to stop.
+            loop = asyncio.get_running_loop()
+            # The terminal registry is read on the IOLoop; the /proc and tmux
+            # walks that match a holder to a place run in the executor.
+            terminal_manager = self.settings.get("terminal_manager")
+            terminals = [
+                (name, terminal.ptyproc.pid)
+                for name, terminal in (
+                    getattr(terminal_manager, "terminals", None) or {}
+                ).items()
+                if getattr(getattr(terminal, "ptyproc", None), "pid", None) is not None
+            ]
+            running = await loop.run_in_executor(None, _live_session_ids, provider)
             live_ids = [
                 sid for sid in session_ids if isinstance(sid, str) and sid in running
             ]
+            live_holders = (
+                await loop.run_in_executor(
+                    None, _live_holders, provider, live_ids, terminals
+                )
+                if live_ids
+                else []
+            )
             wanted = [sid for sid in session_ids if sid not in live_ids]
             # The store answers with the ids that actually went, so a refused
             # deletion never costs the surviving conversation its colour. Not
@@ -830,6 +984,7 @@ class SessionsHandler(_ProviderHandler):
         colour_store.drop_colours(provider.id, removed)
         self.finish(json.dumps({
             "removed_count": count, "removed_ids": removed, "live_ids": live_ids,
+            "live_holders": live_holders,
         }))
 
 

@@ -69,6 +69,7 @@ import {
   ILaunchArgvResponse,
   ILaunchMode,
   ILaunchRequest,
+  ILiveHolder,
   IProviderDescriptor,
   IProviderHooks,
   IRemoveResponse,
@@ -105,26 +106,43 @@ const BASIC_TERMINAL_LAUNCH = 'basic-terminal:launch';
 
 type SectionKey = 'favourites' | 'recent' | 'all';
 
-/** What a delete says about the conversations the server kept because a live
- * terminal runs them (ACC-SESS-57); empty when it kept none. */
-function keptCopy(liveIds: string[] | undefined): string {
-  const kept = liveIds?.length ?? 0;
-  if (kept === 0) {
-    return '';
-  }
-  return kept === 1
-    ? 'One conversation was kept, because a live terminal runs it.'
-    : `${kept} conversations were kept, because live terminals run them.`;
+/** The kept conversations with the processes holding them, each as its short
+ * id with the holder's pid and place; a kept id with no holder row shows as
+ * its short id alone. */
+function keptListCopy(
+  liveIds: string[],
+  liveHolders: ILiveHolder[] | undefined,
+  prefix?: string
+): string {
+  return liveIds
+    .map(id => {
+      const detail = (liveHolders ?? [])
+        .filter(holder => holder.session_id === id)
+        .map(holder =>
+          holder.where
+            ? `pid ${holder.pid}, ${holder.where}`
+            : `pid ${holder.pid}`
+        )
+        .join('; ');
+      const short = shortSessionId(id, prefix);
+      return detail ? `${short} (${detail})` : short;
+    })
+    .join(', ');
 }
 
-/** The Clean Up outcome when the server kept conversations because a live
- * terminal runs them (ACC-SESS-270-LIVE-WARN): each kept conversation by its
- * short id, so the terminal that holds it can be found. */
-function keptWarningCopy(liveIds: string[], prefix?: string): string {
-  const shortIds = liveIds.map(id => shortSessionId(id, prefix)).join(', ');
-  return liveIds.length === 1
-    ? `One conversation was kept, because a live terminal runs it: ${shortIds}.`
-    : `${liveIds.length} conversations were kept, because live terminals run them: ${shortIds}.`;
+/** The Clean Up outcome when the server kept conversations because a running
+ * process holds them (ACC-SESS-270-LIVE-WARN): each kept conversation by its
+ * short id with the processes holding it. */
+function keptWarningCopy(
+  liveIds: string[],
+  liveHolders?: ILiveHolder[],
+  prefix?: string
+): string {
+  const kept = liveIds.length;
+  const named = keptListCopy(liveIds, liveHolders, prefix);
+  return kept === 1
+    ? `One conversation was kept, because a running process holds it: ${named}.`
+    : `${kept} conversations were kept, because running processes hold them: ${named}.`;
 }
 
 export type PresentationMode = 'name' | 'path';
@@ -1123,8 +1141,9 @@ export class AssistantSessionsPanel extends Widget {
       bar.value = 1;
       const liveIds = data.live_ids ?? [];
       // A kept conversation is the one outcome the cleanup must never state
-      // silently (ACC-SESS-270-LIVE-WARN): name every kept id and announce the
-      // line as a warning, while a clean removal stays a plain status.
+      // silently (ACC-SESS-270-LIVE-WARN): name every kept id and its holder
+      // and announce the line as a warning, while a clean removal stays a
+      // plain status.
       if (liveIds.length > 0) {
         message.classList.add('jp-AiAssistantsPanel-cleanupWarning');
         message.setAttribute('role', 'alert');
@@ -1134,7 +1153,11 @@ export class AssistantSessionsPanel extends Widget {
           data.removed_count === 1 ? '' : 's'
         }.`,
         liveIds.length > 0
-          ? keptWarningCopy(liveIds, this._descriptor.sessionIdPrefix)
+          ? keptWarningCopy(
+              liveIds,
+              data.live_holders,
+              this._descriptor.sessionIdPrefix
+            )
           : ''
       ]
         .filter(part => part)
@@ -1812,9 +1835,17 @@ export class AssistantSessionsPanel extends Widget {
       // A deleted conversation leaves no colour entry behind - but only the
       // ids the server says it removed, so a refused delete keeps its tint.
       await this._colours.forget(result.removed_ids ?? sessionIds);
-      const kept = keptCopy(result.live_ids);
-      if (kept) {
-        Notification.info(kept, { autoClose: 4000 });
+      // One short message each (ACC-SESS-57): JupyterLab clips a message at
+      // 140 characters, and one conversation can have several holders.
+      for (const id of result.live_ids ?? []) {
+        Notification.info(
+          `Kept, a running process holds it: ${keptListCopy(
+            [id],
+            result.live_holders,
+            this._descriptor.sessionIdPrefix
+          )}.`,
+          { autoClose: 4000 }
+        );
       }
       return result.removed_count;
     } catch (err) {

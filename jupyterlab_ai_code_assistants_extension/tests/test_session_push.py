@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import tornado
@@ -40,7 +41,7 @@ from .conftest import (
     write_gemini_tree,
     write_kimi_tree,
 )
-from .test_routes import URL, _FakeTerminalManager, error_of, present  # noqa: F401
+from .test_routes import URL, _FakePty, _FakeTerminalManager, error_of, present  # noqa: F401
 
 LIVE_PID = 4242
 
@@ -294,6 +295,9 @@ def running(monkeypatch):
         store = registry.get(provider_id).store
         monkeypatch.setattr(routes, "_proc_pids", lambda: [LIVE_PID])
         monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: cwd)
+        monkeypatch.setattr(routes, "_proc_ppid", lambda pid: None)
+        monkeypatch.setattr(routes, "_process_tty", lambda pid: None)
+        monkeypatch.setattr(routes, "_tmux_panes", lambda: [])
         monkeypatch.setattr(store, "owns_pid", lambda pid: pid == LIVE_PID)
         monkeypatch.setattr(store, "session_id_for_pid", lambda pid: session_id)
 
@@ -321,6 +325,9 @@ async def test_a_delete_keeps_a_conversation_a_running_process_is_on(
     assert asked == [["sid-idle"]]
     assert answer["removed_ids"] == ["sid-idle"]
     assert answer["live_ids"] == ["sid-live"]
+    assert answer["live_holders"] == [
+        {"session_id": "sid-live", "pid": LIVE_PID, "where": ""}
+    ]
 
 
 async def test_a_delete_of_only_live_conversations_asks_no_store(
@@ -340,7 +347,229 @@ async def test_a_delete_of_only_live_conversations_asks_no_store(
     )
     assert json.loads(response.body) == {
         "removed_count": 0, "removed_ids": [], "live_ids": ["sid-live"],
+        "live_holders": [
+            {"session_id": "sid-live", "pid": LIVE_PID, "where": ""}
+        ],
     }
+
+
+async def test_a_delete_with_nothing_live_answers_no_holders(
+    jp_fetch, present, monkeypatch  # noqa: F401
+):
+    store = registry.get("kimi").store
+    panes_calls: list[int] = []
+    monkeypatch.setattr(routes, "_proc_pids", lambda: [])
+    monkeypatch.setattr(
+        routes, "_tmux_panes", lambda: panes_calls.append(1) or []
+    )
+    monkeypatch.setattr(store, "delete_branches", lambda *a, **k: ["sid-idle"])
+    response = await fetch(
+        jp_fetch, "providers", "kimi", "sessions", method="DELETE",
+        body={"encoded_path": "enc", "session_ids": ["sid-idle"]},
+    )
+    answer = json.loads(response.body)
+    assert answer["removed_ids"] == ["sid-idle"]
+    assert answer["live_ids"] == []
+    assert answer["live_holders"] == []
+    assert panes_calls == []
+
+
+@pytest.mark.parametrize(
+    "panes,ppids,tty,terminal,expected",
+    [
+        pytest.param(
+            [(LIVE_PID, "pts/1", "flockware-chat-agent")], {}, None, None,
+            "tmux session flockware-chat-agent", id="tmux-pane-pid",
+        ),
+        pytest.param(
+            [(200, "pts/2", "main")], {LIVE_PID: 100, 100: 200}, None, None,
+            "tmux session main", id="tmux-descendant",
+        ),
+        pytest.param(
+            [(200, "pts/9", "ttychat")], {}, "pts/9", None,
+            "tmux session ttychat", id="tmux-tty",
+        ),
+        pytest.param(
+            [], {LIVE_PID: 100}, None, ("5", 100),
+            "JupyterLab terminal 5", id="jupyterlab-terminal",
+        ),
+        pytest.param(
+            [], {}, None, ("7", LIVE_PID),
+            "JupyterLab terminal 7", id="jupyterlab-terminal-pty",
+        ),
+        pytest.param(
+            [], {}, "pts/12", None, "terminal pts/12", id="plain-tty",
+        ),
+        pytest.param([], {}, None, None, "", id="none"),
+        pytest.param(
+            [(200, "pts/7", "jupyter")],
+            {LIVE_PID: 100, 100: 200}, "pts/8", ("5", 100),
+            "JupyterLab terminal 5", id="terminal-of-a-server-in-tmux",
+        ),
+        pytest.param(
+            [], {LIVE_PID: 100}, "pts/12", ("5", 100),
+            "JupyterLab terminal 5", id="terminal-over-tty",
+        ),
+    ],
+)
+async def test_a_live_holder_names_where_it_runs(
+    jp_fetch, jp_serverapp, present, monkeypatch,  # noqa: F401
+    panes, ppids, tty, terminal, expected,
+):
+    """The holder's place, in priority order: the nearest tmux pane or
+    JupyterLab terminal at or above it, the tmux pane on its tty, the plain
+    terminal tty, then nothing known."""
+    store = registry.get("claude").store
+    monkeypatch.setattr(routes, "_proc_pids", lambda: [LIVE_PID])
+    monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: "/nowhere")
+    monkeypatch.setattr(routes, "_proc_ppid", lambda pid: ppids.get(pid))
+    monkeypatch.setattr(routes, "_process_tty", lambda pid: tty)
+    monkeypatch.setattr(routes, "_tmux_panes", lambda: panes)
+    monkeypatch.setattr(store, "owns_pid", lambda pid: pid == LIVE_PID)
+    monkeypatch.setattr(store, "session_id_for_pid", lambda pid: "sid-live")
+    monkeypatch.setattr(store, "delete_branches", lambda *a, **k: [])
+    if terminal is None:
+        monkeypatch.delitem(
+            jp_serverapp.web_app.settings, "terminal_manager", raising=False
+        )
+    else:
+        name, root = terminal
+        manager = _FakeTerminalManager()
+        manager.terminals[name] = _FakePty(pid=root)
+        monkeypatch.setitem(
+            jp_serverapp.web_app.settings, "terminal_manager", manager
+        )
+    response = await fetch(
+        jp_fetch, "providers", "claude", "sessions", method="DELETE",
+        body={"encoded_path": "enc", "session_ids": ["sid-live"]},
+    )
+    answer = json.loads(response.body)
+    assert answer["live_ids"] == ["sid-live"]
+    assert answer["live_holders"] == [
+        {"session_id": "sid-live", "pid": LIVE_PID, "where": expected}
+    ]
+
+
+async def test_live_holders_follow_live_ids_order_and_repeat_a_shared_conversation(
+    jp_fetch, present, monkeypatch  # noqa: F401
+):
+    store = registry.get("claude").store
+    owners = {100: "sid-b", 200: "sid-a", 300: "sid-a"}
+    panes_calls: list[int] = []
+    monkeypatch.setattr(routes, "_proc_pids", lambda: [300, 200, 100])
+    monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: "/nowhere")
+    monkeypatch.setattr(routes, "_proc_ppid", lambda pid: None)
+    monkeypatch.setattr(routes, "_process_tty", lambda pid: None)
+    monkeypatch.setattr(
+        routes, "_tmux_panes", lambda: panes_calls.append(1) or []
+    )
+    monkeypatch.setattr(store, "owns_pid", lambda pid: pid in owners)
+    monkeypatch.setattr(store, "session_id_for_pid", lambda pid: owners[pid])
+    monkeypatch.setattr(store, "delete_branches", lambda *a, **k: [])
+    response = await fetch(
+        jp_fetch, "providers", "claude", "sessions", method="DELETE",
+        body={"encoded_path": "enc", "session_ids": ["sid-a", "sid-b", "sid-c"]},
+    )
+    answer = json.loads(response.body)
+    assert answer["live_ids"] == ["sid-a", "sid-b"]
+    assert answer["live_holders"] == [
+        {"session_id": "sid-a", "pid": 200, "where": ""},
+        {"session_id": "sid-a", "pid": 300, "where": ""},
+        {"session_id": "sid-b", "pid": 100, "where": ""},
+    ]
+    assert panes_calls == [1]
+
+
+async def test_a_failing_place_lookup_never_fails_the_delete(
+    jp_fetch, present, monkeypatch  # noqa: F401
+):
+    store = registry.get("claude").store
+    monkeypatch.setattr(routes, "_proc_pids", lambda: [LIVE_PID])
+    monkeypatch.setattr(routes, "_process_cwd_link", lambda pid: "/nowhere")
+
+    def no_tmux():
+        raise OSError("tmux")
+
+    def no_proc(pid):
+        raise OSError("/proc")
+
+    monkeypatch.setattr(routes, "_tmux_panes", no_tmux)
+    monkeypatch.setattr(routes, "_proc_ppid", no_proc)
+    monkeypatch.setattr(store, "owns_pid", lambda pid: pid == LIVE_PID)
+    monkeypatch.setattr(store, "session_id_for_pid", lambda pid: "sid-live")
+    monkeypatch.setattr(store, "delete_branches", lambda *a, **k: [])
+    response = await fetch(
+        jp_fetch, "providers", "claude", "sessions", method="DELETE",
+        body={"encoded_path": "enc", "session_ids": ["sid-live"]},
+    )
+    answer = json.loads(response.body)
+    assert answer["live_ids"] == ["sid-live"]
+    assert answer["live_holders"] == [
+        {"session_id": "sid-live", "pid": LIVE_PID, "where": ""}
+    ]
+
+
+def test_tmux_panes_parses_each_pane_and_normalises_its_tty(monkeypatch):
+    calls: list[tuple] = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "200\t/dev/pts/7\tflockware-chat-agent\n"
+                "301\t/dev/pts/8\tmain\n"
+            ),
+        )
+
+    monkeypatch.setattr(routes.subprocess, "run", run)
+    assert routes._tmux_panes() == [
+        (200, "pts/7", "flockware-chat-agent"),
+        (301, "pts/8", "main"),
+    ]
+    argv, kwargs = calls[0]
+    assert argv == [
+        "tmux", "-u", "list-panes", "-a", "-F",
+        "#{pane_pid}\t#{pane_tty}\t#{session_name}",
+    ]
+    assert kwargs["timeout"] == routes.TMUX_PANES_TIMEOUT_S
+
+
+@pytest.mark.parametrize("failure", [
+    FileNotFoundError("tmux"),
+    subprocess.TimeoutExpired("tmux", 2),
+    SimpleNamespace(returncode=1, stdout="", stderr="no server running"),
+])
+def test_tmux_panes_gives_no_places_when_tmux_fails(monkeypatch, failure):
+    def run(*args, **kwargs):
+        if isinstance(failure, BaseException):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(routes.subprocess, "run", run)
+    assert routes._tmux_panes() == []
+
+
+@pytest.mark.parametrize("links,expected", [
+    ({0: "/dev/pts/12"}, "pts/12"),
+    ({0: "/dev/null", 1: "/dev/pts/7"}, "pts/7"),
+    ({0: "/dev/null", 1: "/dev/null", 2: "/dev/pts/3"}, "pts/3"),
+    ({0: "/dev/null", 1: "/dev/null", 2: "/dev/null"}, None),
+])
+def test_process_tty_reads_fd_0_then_1_then_2(monkeypatch, links, expected):
+    def readlink(path):
+        fd = int(path.rsplit("/", 1)[1])
+        if fd not in links:
+            raise FileNotFoundError(path)
+        return links[fd]
+
+    monkeypatch.setattr(routes.os, "readlink", readlink)
+    assert routes._process_tty(4242) == expected
+
+
+def test_proc_ppid_reads_a_live_process_parent():
+    assert routes._proc_ppid(os.getpid()) == os.getppid()
+    assert routes._proc_ppid(1 << 30) is None
 
 
 # --------------------------------------------------------------- move: route
